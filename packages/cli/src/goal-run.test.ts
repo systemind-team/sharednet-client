@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { ApiClient } from "./api-client.ts";
 import { resolveGoalRunHarnessMode } from "./harness-modes.ts";
+import { DEFAULT_MODULES, type HarnessModules } from "./modules/index.ts";
 import {
   AGENT_DOCKERFILE,
   DEFAULT_IMAGE,
@@ -1524,7 +1525,7 @@ describe("module slots in a run", () => {
       OWNER_KEY,
       {
         plan, roomId: ROOM, inviteToken: INVITE, goal: "g", goalSequence: 1, until: goal.until, baseUrl: "https://www.sharednet.ai", out, checkEveryMs: 60_000, quietChecks: true, messageRouting: "mentions-only",
-        modules: { taskJudge: "lexical", activityView: true, topology: { kind: "islands", count: 2 }, messageSchema: "sbar", probe: { command: "python3 probe.py", everyMs: 60_000 } },
+        modules: { start: { kind: "all" }, taskJudge: "lexical", activityView: true, topology: { kind: "islands", count: 2 }, messageSchema: "sbar", probe: { command: "python3 probe.py", everyMs: 60_000 } },
         disallowedTools: ["ScheduleWakeup"],
       },
       { docker, now: () => new Date((tick += 1_000)), sleep: async () => undefined },
@@ -1544,5 +1545,70 @@ describe("module slots in a run", () => {
     expect(posts).toContainEqual({ content: "@all [probe] 2 differences: -buildconf exits 1", as: "runner" });
     expect(JSON.parse(await readFile(join(out, "episode.json"), "utf8")).disallowed_tools).toEqual(["ScheduleWakeup"]);
     expect(JSON.parse(await readFile(join(out, "episode.json"), "utf8")).modules).toEqual({ state: { task_judge: "lexical", activity_view: true }, topology: "islands:2", protocol: "sbar", information: { probe: "python3 probe.py", every_ms: 60_000 } });
+  });
+});
+
+describe("--start planner-first", () => {
+  /** Two Claude Code seats on different models; seat 1 is the planner. `planner` says when it speaks: after its first turn, or never. */
+  async function run(start: object, planner: "after-first-turn" | "never") {
+    const out = await temporary();
+    const plan: RunPlan = { image: DEFAULT_IMAGE, agents: parseAgents(["claude-code:model-a", "claude-code:model-b"]), workspace: await temporary(), cli: { root: "/opt/cli", entry: "src/main.ts" }, codexAuth: null, claudeAuth: "ANTHROPIC_API_KEY" };
+    const seat1 = containerName(ROOM, "claude-code-1");
+    const { docker, calls } = fakeDocker((call, command) => {
+      const mine = call.args.includes(seat1);
+      if (command[0] === "sharednet" && command[1] === "join") return { stdout: JSON.stringify({ member_id: mine ? "i_ClaudeOne01" : "i_ClaudeTwo02" }) };
+      if (command[0] === "sharednet" && command[1] === "wait") return { stdout: JSON.stringify({ wake_id: null, fired: ["closed"], from: 1, through: 1, events: [{ kind: "closed" }], messages: [] }) };
+      return {};
+    });
+    const turnsOf = () => calls.filter((call) => call.args.includes("claude"));
+    const goal = { message_id: "msg_goal000001", sequence: 1, until: ["after 2h"], started_at: "2026-10-05T12:00:00.000Z", ended_by: null };
+    let tick = Date.parse("2026-10-05T12:00:00.000Z");
+    const client = {
+      async request(method: string, path: string, _token: string, body?: unknown) {
+        if (method === "GET" && path === `/rooms/${ROOM}`) {
+          const over = turnsOf().length >= 2;
+          return { room: { id: ROOM, state: over ? "closed" : "open", goal: over ? { ...goal, ended_by: { trigger: "after 2h", at: new Date(tick).toISOString() } } : goal }, memberships: [] };
+        }
+        if (method === "POST" && path === `/rooms/${ROOM}/close`) return { room: { state: "closed", goal: { ...goal, ended_by: { ...(body as object), at: new Date(tick).toISOString() } } } };
+        // The planner's first line reaches the Room only after its first turn has run.
+        if (method === "GET" && (path.includes("/wait") || path.includes("/messages")) && planner === "after-first-turn" && turnsOf().some((call) => call.args.includes(seat1))) {
+          return { items: [{ sequence: 2, content: "plan: split by directory", sender: { member_id: "i_ClaudeOne01", name: "claude-code-1" } }] };
+        }
+        return { items: [] };
+      },
+    } as unknown as ApiClient;
+    const modules = { ...DEFAULT_MODULES, ...start } as HarnessModules;
+    await runGoal(client, "sni_owner-seat", OWNER_KEY, { plan, roomId: ROOM, inviteToken: INVITE, goal: "g", goalSequence: 1, until: goal.until, baseUrl: "https://www.sharednet.ai", out, checkEveryMs: 60_000, quietChecks: true, modules }, { docker, now: () => new Date((tick += 1_000)), sleep: () => new Promise((resolve) => setTimeout(resolve, 2)) });
+    const episode = JSON.parse(await readFile(join(out, "episode.json"), "utf8"));
+    return { calls, episode, seat1, turnsOf };
+  }
+
+  it("holds the other seats until the planner has spoken, and records how long each waited", async () => {
+    const { episode, seat1, turnsOf } = await run({ start: { kind: "planner-first", model: "model-a" } }, "after-first-turn");
+    const turns = turnsOf();
+    expect(turns).toHaveLength(2);
+    expect(turns[0]!.args).toContain(seat1);
+    expect(episode.modules).toMatchObject({ start: "planner-first:model-a" });
+    expect(episode.start_wait_s["claude-code-1"]).toBe(0);
+    expect(episode.start_wait_s["claude-code-2"]).toBeGreaterThan(0);
+    expect(episode.start_wait_s["claude-code-2"]).toBeLessThan(600);
+  });
+
+  it("lets the others start after the cap when the planner never speaks, and changes no opening prompt", async () => {
+    const held = await run({ start: { kind: "planner-first", model: "model-a" } }, "never");
+    expect(held.episode.start_wait_s["claude-code-2"]).toBeGreaterThanOrEqual(600);
+    const plain = await run({}, "never");
+    expect(plain.episode.opening_prompt_sha256).toEqual(held.episode.opening_prompt_sha256);
+  });
+
+  it("leaves a run that does not set it as it was, and refuses a planner model no seat runs before anything starts", async () => {
+    const { episode } = await run({}, "never");
+    expect(episode).not.toHaveProperty("start_wait_s");
+    expect(episode.modules).not.toHaveProperty("start");
+    const plan: RunPlan = { image: DEFAULT_IMAGE, agents: parseAgents(["claude-code:model-a"]), workspace: await temporary(), cli: { root: "/opt/cli", entry: "src/main.ts" }, codexAuth: null, claudeAuth: "ANTHROPIC_API_KEY" };
+    const { docker, calls } = fakeDocker(() => ({}));
+    const base = { plan, roomId: ROOM, inviteToken: INVITE, goal: "g", goalSequence: 1, until: ["after 2h"], baseUrl: "https://www.sharednet.ai", out: await temporary(), checkEveryMs: 60_000, modules: { ...DEFAULT_MODULES, start: { kind: "planner-first", model: "model-z" } } as HarnessModules };
+    await expect(runGoal({} as ApiClient, "sni_owner-seat", OWNER_KEY, base, { docker, now: () => new Date() })).rejects.toMatchObject({ code: "invalid_arguments", message: expect.stringContaining("no seat runs model-z") });
+    expect(calls).toEqual([]);
   });
 });

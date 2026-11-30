@@ -2,6 +2,7 @@ import { compiledPrompt, COMPILED_HELP, type CompiledState } from "./compiled.ts
 import { controlPaths, isTaskMessage, type Task } from "./board-controls.ts";
 import { DEFAULT_MODULES, describeModules, seatEnvironment, type HarnessModules } from "./modules/index.ts";
 import { PROBE_HELP, probeMessage } from "./modules/information.ts";
+import { plannersOf, waitForPlanners } from "./modules/start.ts";
 import { SBAR_HELP, renderRequests, requestsFor } from "./modules/protocol.ts";
 import { ACTIVITY_HELP, TASK_JUDGE_HELP, renderActivity } from "./modules/state.ts";
 import { reachable, topologyHelp } from "./modules/topology.ts";
@@ -1193,6 +1194,9 @@ export async function runGoal(
     usage: { input: 0, cached: 0, output: 0 },
     health: { failures: {}, failed_waits: 0, longest_failed_streak: 0, down_s: 0, undeclared_tools: {} },
   }));
+  // `--start planner-first:<model>` (modules/start.ts): the seats that start first, and how long each other seat waited for them.
+  const planners = plannersOf(records, modules.start);
+  const startWaitS: Record<string, number> = Object.fromEntries(planners.length > 0 ? records.map((seat) => [seat.name, 0]) : []);
   /** A seat's usage: Codex reports the session's running total, Claude Code each run's own. */
   const account = (seat: SeatRecord, usage: Usage | null, sessionTotal: boolean) => {
     if (!usage) return 0;
@@ -1554,6 +1558,11 @@ export async function runGoal(
         failedInARow = 0;
         upAgain(seat);
       };
+      if (planners.length > 0 && !planners.includes(seat)) {
+        const held = await waitForPlanners({ planners: planners.flatMap((planner) => (planner.member_id ? [planner.member_id] : [])), readRoomLog: () => readFile(join(input.out, "room.ndjson"), "utf8"), now: () => dependencies.now().getTime(), sleep, ended: () => ended });
+        startWaitS[seat.name] = Math.round(held.waitedMs / 1_000);
+        log(`goal: ${seat.name} starts after ${startWaitS[seat.name]}s (${held.reason})\n`);
+      }
       while (!ended) {
         busy.add(seat.name);
         const { failed, started } = await runTurn(seat, prompt, wake).finally(() => busy.delete(seat.name));
@@ -1713,6 +1722,7 @@ export async function runGoal(
           // Only a run whose seats loop on their own says so: an ordinary run's record is what it was.
           ...(loop === "self" ? { loop, rest_s: Math.round(restMs / 1000) } : {}),
           ...(saidBy === "all" ? { said_by: saidBy } : {}),
+          ...(planners.length > 0 ? { start_wait_s: startWaitS } : {}),
           mention_gate: input.mentionGate ?? false,
           task_gate: input.taskGate ?? false,
           message_routing: messageRouting,

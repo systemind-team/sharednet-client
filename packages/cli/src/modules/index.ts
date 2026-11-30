@@ -5,6 +5,7 @@
  * run record), so two runs can be told apart by their modules alone.
  *
  *   slot         option(s)                         default      module file
+ *   start        --start                           all          start.ts
  *   state        --task-judge, --activity-view     off, off     state.ts
  *   topology     --topology                        all          topology.ts
  *   protocol     --message-schema                  free         protocol.ts
@@ -13,11 +14,13 @@
  * See docs/harness-modules.md for what each slot is for and what an experiment changes in it.
  */
 import type { Probe } from "./information.ts";
+import { describeStart, type Start } from "./start.ts";
 import type { MessageSchema } from "./protocol.ts";
 import type { TaskJudge } from "./state.ts";
 import type { Topology } from "./topology.ts";
 
 export interface HarnessModules {
+  start: Start;
   taskJudge: TaskJudge;
   activityView: boolean;
   topology: Topology;
@@ -26,6 +29,7 @@ export interface HarnessModules {
 }
 
 export const DEFAULT_MODULES: HarnessModules = Object.freeze({
+  start: Object.freeze({ kind: "all" }) as Start,
   taskJudge: "off",
   activityView: false,
   topology: Object.freeze({ kind: "all" }) as Topology,
@@ -34,12 +38,14 @@ export const DEFAULT_MODULES: HarnessModules = Object.freeze({
 }) as HarnessModules;
 
 export function isDefaultModules(modules: HarnessModules): boolean {
-  return modules.taskJudge === "off" && !modules.activityView && modules.topology.kind === "all" && modules.messageSchema === "free" && modules.probe === null;
+  return modules.start.kind === "all" && modules.taskJudge === "off" && !modules.activityView && modules.topology.kind === "all" && modules.messageSchema === "free" && modules.probe === null;
 }
 
 /** What a run record says about its modules. */
 export function describeModules(modules: HarnessModules): Record<string, unknown> {
   return {
+    // Named only by a run that sets it, so every other run's record is what it was.
+    ...(modules.start.kind === "all" ? {} : { start: describeStart(modules.start) }),
     state: { task_judge: modules.taskJudge, activity_view: modules.activityView },
     topology: modules.topology.kind === "islands" ? `islands:${modules.topology.count}` : "all",
     protocol: modules.messageSchema,

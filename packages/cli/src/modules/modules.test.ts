@@ -4,6 +4,7 @@ import type { Task } from "../board-controls.ts";
 import { moduleHelp, openingPrompt } from "../goal-run.ts";
 import { DEFAULT_MODULES, describeModules, isDefaultModules, seatEnvironment, type HarnessModules } from "./index.ts";
 import { parseProbe, probeMessage } from "./information.ts";
+import { PLANNER_FIRST_CAP_MS, describeStart, holdFor, parseStart, plannersOf, speakers, waitForPlanners } from "./start.ts";
 import { isDirected, parseMessageSchema, recommendationOf, renderRequests, requestsFor, sbarMissing, sbarRefusal } from "./protocol.ts";
 import { closestHeldTask, duplicateRefusal, parseTaskJudge, renderActivity, titleOverlap } from "./state.ts";
 import { crossesIslands, islandsOf, parseTopology, reachable, topologyHelp } from "./topology.ts";
@@ -107,7 +108,7 @@ describe("information slot", () => {
 });
 
 describe("the slots together", () => {
-  const all: HarnessModules = { taskJudge: "lexical", activityView: true, topology: { kind: "islands", count: 2 }, messageSchema: "sbar", probe: { command: "p", everyMs: 60_000 } };
+  const all: HarnessModules = { start: { kind: "all" }, taskJudge: "lexical", activityView: true, topology: { kind: "islands", count: 2 }, messageSchema: "sbar", probe: { command: "p", everyMs: 60_000 } };
   it("has today's behaviour as its default", () => {
     expect(isDefaultModules(DEFAULT_MODULES)).toBe(true);
     expect(isDefaultModules(all)).toBe(false);
@@ -121,5 +122,53 @@ describe("the slots together", () => {
     expect(moduleHelp("a", ["a", "b"], DEFAULT_MODULES)).toEqual([]);
     const withAll = openingPrompt({ ...input, modules: all });
     for (const marker of ["--distinct", "who is doing what", "island 1", "SBAR", "[probe]"]) expect(withAll).toContain(marker);
+  });
+});
+
+describe("start slot", () => {
+  const seats = [{ name: "codex-1", model: "gpt-6-astra" }, { name: "codex-2", model: "gpt-6-luna" }, { name: "codex-3", model: "gpt-6-luna" }, { name: "codex-4", model: null }];
+  const line = (member: string) => JSON.stringify({ sequence: 2, content: "hi", sender: { member_id: member } });
+  it("parses all and planner-first:<model>, and refuses anything else", () => {
+    expect(parseStart(undefined)).toEqual({ kind: "all" });
+    expect(parseStart("all")).toEqual({ kind: "all" });
+    expect(parseStart("planner-first:gpt-6-astra")).toEqual({ kind: "planner-first", model: "gpt-6-astra" });
+    expect(describeStart(parseStart("planner-first:gpt-6-astra"))).toBe("planner-first:gpt-6-astra");
+    expect(() => parseStart("planner-first:")).toThrow(/planner-first:<model>/);
+    expect(() => parseStart("staggered:5")).toThrow(/--start is all or/);
+  });
+  it("names the planners, none for all, and an error when no seat runs the model", () => {
+    expect(plannersOf(seats, { kind: "all" })).toEqual([]);
+    expect(plannersOf(seats, parseStart("planner-first:gpt-6-astra")).map((seat) => seat.name)).toEqual(["codex-1"]);
+    expect(plannersOf(seats, parseStart("planner-first:gpt-6-luna")).map((seat) => seat.name)).toEqual(["codex-2", "codex-3"]);
+    expect(() => plannersOf(seats, parseStart("planner-first:gpt-9"))).toThrow(/no seat runs gpt-9/);
+  });
+  it("reads who has spoken from the room log, by member id, skipping a half-written line", () => {
+    expect(speakers("")).toEqual(new Set());
+    expect(speakers(`${line("i_a")}\n${JSON.stringify({ sender_instance_id: "i_b" })}\n{"sender":{"mem`)).toEqual(new Set(["i_a", "i_b"]));
+  });
+  it("holds until every planner has spoken, or the cap", () => {
+    expect(holdFor(["i_a", "i_b"], new Set(["i_a"]), 1_000)).toBeNull();
+    expect(holdFor(["i_a", "i_b"], new Set(["i_a", "i_b", "i_c"]), 1_000)).toBe("spoke");
+    expect(holdFor(["i_a"], new Set(), PLANNER_FIRST_CAP_MS - 1)).toBeNull();
+    expect(holdFor(["i_a"], new Set(), PLANNER_FIRST_CAP_MS)).toBe("cap");
+    expect(holdFor(["i_a"], new Set(), 5_000, 5_000)).toBe("cap");
+  });
+  it("waits on a fake clock: the planner speaks at 40s, a silent one is cut off at the cap, a run that ends releases the seat", async () => {
+    let clock = 0;
+    const base = { now: () => clock, sleep: async (ms: number) => { clock += ms; }, ended: () => false };
+    const speaks = async () => (clock >= 40_000 ? line("i_a") : "");
+    expect(await waitForPlanners({ ...base, planners: ["i_a"], readRoomLog: speaks })).toEqual({ waitedMs: 40_000, reason: "spoke" });
+    clock = 0;
+    expect(await waitForPlanners({ ...base, planners: ["i_a"], readRoomLog: async () => line("i_b") })).toEqual({ waitedMs: PLANNER_FIRST_CAP_MS, reason: "cap" });
+    clock = 0;
+    expect(await waitForPlanners({ ...base, planners: ["i_a"], readRoomLog: async () => { throw new Error("no file yet"); }, ended: () => clock >= 3_000 })).toEqual({ waitedMs: 3_000, reason: "ended" });
+  });
+  it("is off by default, and names itself in the record only when set", () => {
+    expect(isDefaultModules(DEFAULT_MODULES)).toBe(true);
+    expect(describeModules(DEFAULT_MODULES)).not.toHaveProperty("start");
+    const planned: HarnessModules = { ...DEFAULT_MODULES, start: parseStart("planner-first:gpt-6-astra") };
+    expect(isDefaultModules(planned)).toBe(false);
+    expect(describeModules(planned)).toMatchObject({ start: "planner-first:gpt-6-astra", topology: "all" });
+    expect(moduleHelp("codex-1", ["codex-1", "codex-2"], planned)).toEqual(moduleHelp("codex-1", ["codex-1", "codex-2"], DEFAULT_MODULES));
   });
 });
