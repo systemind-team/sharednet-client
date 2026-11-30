@@ -752,6 +752,7 @@
     "packages/cli/src/modules/information.ts",
     "packages/cli/src/modules/modules.test.ts",
     "packages/cli/src/modules/protocol.ts",
+    "packages/cli/src/modules/start.ts",
     "packages/cli/src/modules/state.ts",
     "packages/cli/src/modules/topology.ts",
     "packages/cli/src/goal-run-unchanged.test.ts",
