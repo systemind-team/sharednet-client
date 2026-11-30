@@ -25,7 +25,7 @@ before any of these options existed. A run records what it used in `episode.json
 | Module | Decides | Reference setting | Options |
 | --- | --- | --- | --- |
 | Team | who is on the team | the seats you name, one model each | `--agent` (once per seat), `--reasoning-effort`, `--context-window`, `--compact-at`, `--probe` + `--probe-every` |
-| Start | how the goal reaches the team | every seat gets the goal at once | none yet |
+| Start | how the goal reaches the team | every seat gets the goal at once | `--start` |
 | Activation | what resumes a seat, and when its turn ends | a teammate's post resumes every idle seat once the board has been quiet for 2 s | `--message-routing`, `--turn-policy`, `--loop` + `--rest`, `--turn-limit`, `--disallow-tools` |
 | Delivery | which posts a resumed seat is given, and what else comes with them | everything new at the start of the turn; more on `sharednet read` | `--mention-gate`, `--topology`, `--activity-view` |
 | Board | what a post is, and what a seat may publish | plain posts | `--task-gate`, `--task-judge`, `--message-schema`, `--type compiled` |
@@ -49,8 +49,14 @@ Not yet: adding or retiring a seat during a run, roles.
 
 ### Start
 
-`goal run` has one way to start: every seat receives the goal in its first turn. The planner-first
-and staggered starts of the report have no option yet.
+- `--start all` (the default): every seat receives the goal in its first turn at once.
+- New: `--start planner-first:<model>`: the seats running `<model>` start at once; the others wait
+  before their first turn until every one of those seats has said something in the Room, or for
+  10 minutes. Only the order changes: opening prompts, wakes, routing and the `--until` clock are
+  as without it. A model no seat runs is refused before anything starts; `episode.json` records
+  the option and each seat's wait (`start_wait_s`).
+
+The staggered start of the report has no option yet.
 
 ### Activation
 
@@ -140,6 +146,7 @@ with `index.ts` holding their defaults, the run record and the environment a sea
 
 | File | Options | Module |
 | --- | --- | --- |
+| `start.ts` | `--start` | Start |
 | `state.ts` | `--task-judge`, `--activity-view` | Board, Delivery |
 | `topology.ts` | `--topology` | Delivery |
 | `protocol.ts` | `--message-schema` | Board |

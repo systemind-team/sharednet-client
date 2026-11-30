@@ -247,6 +247,26 @@ budget, or a check. `--loop self` is for plain board Rooms: it is refused with a
 `rested: true`. Without the option nothing changes: the prompts, the `wait` each seat runs and
 the record are what they were.
 
+### Let the planners start first (opt-in)
+
+By default every seat starts its first turn at once, so a fast model often speaks and claims work
+before a slower one has finished reading the goal. `--start planner-first:<model>` changes only
+that order: the seats running `<model>` start at once, and every other seat waits before its first
+turn until each planner has said something in the Room, or for 10 minutes at most.
+
+```sh
+sharednet goal run TASK.md \
+  --agent codex:gpt-6-astra --agent codex:gpt-6-luna --agent codex:gpt-6-luna \
+  --start planner-first:gpt-6-astra \
+  --until "after 2h"
+```
+
+Opening prompts, wakes, routing and the `--until` clock are unchanged, and it combines with
+`--loop self`, `--mention-gate`, `--message-routing` and `--said-by`. A model no seat runs is
+refused before anything starts. `episode.json` records `modules.start` and `start_wait_s` (the
+seconds each seat waited) only for such a run, and the runner logs each wait. It is refused with
+a frozen `--harness-mode` and a compiled Room, like the other module options.
+
 ## What happens during a run
 
 - **Each agent has its own container; the workspace is shared.** Your directory is mounted at

@@ -195,7 +195,7 @@ describe("goal run without --resume-from is what it was", () => {
       "one Claude Code seat alone, with the activity view",
       ["claude-code"],
       { claudeAuth: "ANTHROPIC_API_KEY" },
-      { modules: { taskJudge: "off", activityView: true, topology: { kind: "all" }, messageSchema: "free", probe: null } },
+      { modules: { start: { kind: "all" }, taskJudge: "off", activityView: true, topology: { kind: "all" }, messageSchema: "free", probe: null } },
       "5e55f70deaa13d5a65c4bf48d110a91a2b6ecedc5b964eba82179f2d5d8f2faf",
     ],
     [
@@ -219,7 +219,7 @@ describe("goal run without --resume-from is what it was", () => {
       openingPrompt({ seat: seats[2]!, seats, roomId: ROOM, goal: "Ship it.", goalSequence: 1, until: ["after 1h"], messageRouting: "mentions-only", turnPolicy: "cooperative-v1" }),
       openingPrompt({ seat: seats[0]!, seats: [seats[0]!], roomId: ROOM, goal: "Ship it.", goalSequence: 1, until: ["said DONE", "after 1h"] }),
       openingPrompt({ seat: seats[0]!, seats: seats.map((seat, index) => ({ ...seat, member_id: `i_member${index}` })), roomType: "compiled", roomId: ROOM, goal: "Ship it.", goalSequence: 1, until: ["after 1h"] }),
-      openingPrompt({ seat: seats[0]!, seats, roomId: ROOM, goal: "Ship it.", goalSequence: 1, until: ["after 1h"], modules: { taskJudge: "lexical", activityView: true, topology: { kind: "islands", count: 2 }, messageSchema: "sbar", probe: { command: "python3 probe.py", everyMs: 60_000 } } }),
+      openingPrompt({ seat: seats[0]!, seats, roomId: ROOM, goal: "Ship it.", goalSequence: 1, until: ["after 1h"], modules: { start: { kind: "all" }, taskJudge: "lexical", activityView: true, topology: { kind: "islands", count: 2 }, messageSchema: "sbar", probe: { command: "python3 probe.py", everyMs: 60_000 } } }),
       wakePrompt({ wake_id: "wk_1", fired: ["message"], messages: [{ sequence: 7, content: "@codex-1 look", sender: { name: "claude-code-1" } }], events: [], from: 6, through: 7 }),
       wakePrompt({ wake_id: "wk_1", fired: ["message"], messages: [{ sequence: 7, content: "look", sender: { member_id: "i_x" } }], events: [], from: 6, through: 7 }, "cooperative-v1"),
     ];
