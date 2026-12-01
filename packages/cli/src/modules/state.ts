@@ -8,14 +8,36 @@
  *    Exact titles were already exclusive: the first claim on the board wins.
  *  - The activity view (`--activity-view`). Every wake carries who is in a turn, who is idle and
  *    who holds which task, from the runner's own record and the task acts, not from what anyone
- *    said about themselves.
+ *    said about themselves. `--activity-view=runner` adds what the runner saw each seat do
+ *    (runner-view.ts): the files it wrote and when, whose claim stands, what looks stuck.
+ *  - The open board (`--task-board open`). Every seat is told the board is there; an item can be
+ *    listed before anyone takes it (`task add`) and given back (`task release`); task acts are
+ *    state, so the mention gate does not hold them back and they wake nobody. Nothing makes a
+ *    seat use it: that is `--task-gate`.
  *
- * Both are off by default: without the options, `goal run` and `task claim` behave as before.
+ * All are off by default: without the options, `goal run` and `sharednet task` behave as before.
  */
 import type { Task } from "../board-controls.ts";
 import { localError } from "../errors.ts";
 
 export type TaskJudge = "off" | "lexical";
+/** `false`: no view. `true`: today's view (turns and tasks). `"runner"`: that and what the runner saw each seat do. */
+export type ActivityView = boolean | "runner";
+export type TaskBoard = "off" | "open";
+
+/** `--activity-view` alone is today's view; `--activity-view=runner` the runner's. */
+export function parseActivityView(raw: string | true | undefined): ActivityView {
+  if (raw === undefined) return false;
+  if (raw === true || raw === "tasks") return true;
+  if (raw === "runner") return "runner";
+  throw localError("invalid_arguments", "--activity-view is given alone, or as --activity-view=runner.");
+}
+
+export function parseTaskBoard(raw: string | undefined): TaskBoard {
+  if (raw === undefined || raw === "off") return "off";
+  if (raw === "open") return "open";
+  throw localError("invalid_arguments", "--task-board is off or open.");
+}
 
 export function parseTaskJudge(raw: string | undefined): TaskJudge {
   if (raw === undefined || raw === "off") return "off";
@@ -54,11 +76,11 @@ export function titleOverlap(a: string, b: string): number {
 /** From this overlap on, two titles are taken to name the same work. */
 export const DUPLICATE_OVERLAP = 0.6;
 
-/** The task someone else holds that a new title most likely duplicates, or null. */
-export function closestHeldTask(title: string, tasks: readonly Task[], me: string): { task: Task; overlap: number } | null {
+/** The task someone else holds (or, with `includeOpen`, one nobody holds yet) that a new title most likely duplicates, or null. */
+export function closestHeldTask(title: string, tasks: readonly Task[], me: string, includeOpen = false): { task: Task; overlap: number } | null {
   let best: { task: Task; overlap: number } | null = null;
   for (const task of tasks) {
-    if (task.status !== "claimed" || task.owner === me) continue;
+    if (!(task.status === "claimed" || (includeOpen && task.status === "open")) || task.owner === me) continue;
     const overlap = titleOverlap(title, task.title);
     if (overlap >= DUPLICATE_OVERLAP && (best === null || overlap > best.overlap)) best = { task, overlap };
   }
@@ -68,6 +90,7 @@ export function closestHeldTask(title: string, tasks: readonly Task[], me: strin
 /** What the claimant is told when the judge refuses a claim. */
 export function duplicateRefusal(title: string, held: { task: Task; overlap: number }): string {
   const owner = held.task.owner_name ?? held.task.owner;
+  if (owner === null) return `Nothing was done: "${title}" looks like "${held.task.title}", which is on the board and nobody holds yet (overlap ${held.overlap.toFixed(2)}). Claim that one, or run the same command again with --distinct "<how yours differs>".`;
   return [
     `Nothing was claimed: "${title}" looks like "${held.task.title}", which ${owner} holds (overlap ${held.overlap.toFixed(2)}).`,
     `Take other work, or coordinate with @${owner}. If your work really differs, claim it again with --distinct "<how yours differs>".`,
@@ -99,3 +122,13 @@ export function renderActivity(seats: readonly SeatActivity[], tasks: readonly T
 export const ACTIVITY_HELP = "Each time you are woken, the message ends with who is doing what: who is in a turn, who is idle and who holds which task. Use it to pick work nobody holds.";
 
 export const TASK_JUDGE_HELP = "A claim whose title is close to a task someone else holds is refused with that task named: take other work, coordinate with its owner, or claim again with --distinct \"<how yours differs>\".";
+
+export const TASK_BOARD_HELP = [
+  "There is a task board for the parts of the work and who holds which:",
+  '  sharednet task add "<title>"      list a part nobody holds yet',
+  '  sharednet task claim "<title>"    take a part (one on the board, or a new one)',
+  '  sharednet task release "<title>"  give back a part you hold',
+  '  sharednet task done "<title>"     mark yours finished',
+  "  sharednet task list               every part, who holds it and its state",
+  "How to split the work is yours to decide. Nobody has to use the board, and nothing stops work without a task. Board acts wake nobody.",
+].join("\n");

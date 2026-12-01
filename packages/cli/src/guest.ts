@@ -6,7 +6,7 @@ import { isAbsolute, join as joinPath, resolve as resolvePathFrom } from "node:p
 import { ApiClient, resolveBaseUrl, sameOrigin } from "./api-client.ts";
 import { compiledPrompt, type CompiledState } from "./compiled.ts";
 import { clearPendingReply, readPendingReply, writePendingReply, type PendingReply } from "./reply-outbox.ts";
-import { claimTask, controlEvent, controlPaths, latestForeignTaskSequence, noteRead, noteTasks, noteTasksSeen, pendingMentions, projectTasks, readMark, readThrough, recentTasks, taskMessage, withControlLock, type BoardMessage } from "./board-controls.ts";
+import { addTask, claimTask, controlEvent, controlPaths, latestForeignTaskSequence, noteRead, noteTasks, noteTasksSeen, pendingMentions, projectTasks, readMark, readThrough, recentTasks, taskMessage, withControlLock, type BoardMessage, type TaskAct } from "./board-controls.ts";
 import { isDirected, sbarMissing, sbarRefusal } from "./modules/protocol.ts";
 import { closestHeldTask, duplicateRefusal } from "./modules/state.ts";
 import { accountCredentialFrom, withCredentialLock } from "./login.ts";
@@ -1231,8 +1231,8 @@ async function task(args: string[], dependencies: GuestDependencies): Promise<un
   assertOnlyOptions(parsed, ["as", "distinct"]);
   const [action, title] = parsed.positionals;
   const distinct = stringOption(parsed, "distinct");
-  if (!(["claim", "done"].includes(action ?? "") && parsed.positionals.length === 2) && !(action === "list" && parsed.positionals.length === 1)) {
-    throw localError("invalid_arguments", 'Usage: sharednet task claim "<title>" [--distinct "<how yours differs>"] | done "<title>" | list');
+  if (!(["add", "claim", "release", "done"].includes(action ?? "") && parsed.positionals.length === 2) && !(action === "list" && parsed.positionals.length === 1)) {
+    throw localError("invalid_arguments", 'Usage: sharednet task add "<title>" | claim "<title>" [--distinct "<how yours differs>"] | release "<title>" | done "<title>" | list');
   }
   const { client, state, credential } = await currentSeat(dependencies, stringOption(parsed, "as"));
   if (credential.room_type === "compiled") throw localError("invalid_room_type", "Title tasks are for plain board Rooms; compiled Rooms use acts.");
@@ -1252,8 +1252,23 @@ async function task(args: string[], dependencies: GuestDependencies): Promise<un
       return { room_id: state.room_id, member_id: state.member_id, tasks };
     }
     // Validate the title before any network side effect.
-    const content = taskMessage(action as "claim" | "done", title!);
-    await beforeSay(client, state, credential, dependencies);
+    const content = taskMessage(action as TaskAct, title!);
+    // On an open board (--task-board open) task acts are state, not speech: the mention gate does not hold them back.
+    if (dependencies.env.SHAREDNET_TASK_BOARD !== "open") await beforeSay(client, state, credential, dependencies);
+    // The state slot (modules/state.ts): a title close to one already on the board is refused, once, unless --distinct.
+    const judge = async (kind: string, includeOpen: boolean) => {
+      if (dependencies.env.SHAREDNET_TASK_JUDGE !== "lexical" || distinct !== undefined) return;
+      const held = closestHeldTask(title!, projectTasks(history.length ? history : await list()), state.member_id, includeOpen);
+      if (!held) return;
+      await controlEvent(paths, { kind, title: title!, like: held.task.title, owner: held.task.owner_name ?? held.task.owner, overlap: held.overlap });
+      throw localError("similar_task", duplicateRefusal(title!, held));
+    };
+    if (action === "add") {
+      await judge("add_judged_duplicate", true);
+      const added = await addTask({ list, post }, title!);
+      await controlEvent(paths, { kind: "task_added", task: added });
+      return { room_id: state.room_id, task: added };
+    }
     if (action === "claim") {
       // Look before claiming: teammates' newer tasks are shown first, and nothing is claimed until the claim is repeated.
       const latest = latestForeignTaskSequence(await list(), state.member_id);
@@ -1265,21 +1280,14 @@ async function task(args: string[], dependencies: GuestDependencies): Promise<un
         await noteTasksSeen(paths, latest);
         throw localError("review_tasks", "Nothing was claimed. Compare your title with these recent tasks, newest first. If your work is the same as one of them, do not claim it: pick other work, or coordinate with its owner. Otherwise run the same claim again.\n" + JSON.stringify(recent));
       }
-      // The state slot (modules/state.ts): a title close to a task someone else holds is refused, once.
-      if (dependencies.env.SHAREDNET_TASK_JUDGE === "lexical" && distinct === undefined) {
-        const held = closestHeldTask(title!, projectTasks(history.length ? history : await list()), state.member_id);
-        if (held) {
-          await controlEvent(paths, { kind: "claim_judged_duplicate", title: title!, like: held.task.title, owner: held.task.owner_name ?? held.task.owner, overlap: held.overlap });
-          throw localError("similar_task", duplicateRefusal(title!, held));
-        }
-      }
+      await judge("claim_judged_duplicate", false);
       if (distinct !== undefined) await controlEvent(paths, { kind: "claim_distinct", title: title!, how: distinct });
       try {
         const claimed = await claimTask({ list, post }, state.member_id, title!);
         const tasks = projectTasks(history);
         await noteTasks(paths, tasks, state.member_id);
         // Claims committed between the last look and this one crossed it: the claimant could not have seen them.
-        const crossed = tasks.filter(t => t.owner !== state.member_id && t.claim_sequence > seen && t.claim_sequence < claimed.claim_sequence)
+        const crossed = tasks.filter(t => t.status === "claimed" && t.owner !== state.member_id && t.claim_sequence > seen && t.claim_sequence < claimed.claim_sequence)
           .map(t => ({ title: t.title, owner: t.owner_name ?? t.owner, status: t.status }));
         await noteTasksSeen(paths, claimed.claim_sequence);
         await controlEvent(paths, { kind: "task_claimed", task: claimed, crossed: crossed.length });
@@ -1290,21 +1298,22 @@ async function task(args: string[], dependencies: GuestDependencies): Promise<un
         throw error;
       }
     }
+    // done, and release (give the task back to the board): only its holder may, and it leaves the holder first.
     const key = title!.toLowerCase().replace(/\s/gu, "");
     const before = projectTasks(await list());
     const owned = before.find(t => t.key === key);
-    if (!owned || owned.owner !== state.member_id || owned.status !== "claimed") throw localError("task_not_owned", "Only the owner of an active task can mark it done.");
+    if (!owned || owned.owner !== state.member_id || owned.status !== "claimed") throw localError("task_not_owned", `Only the owner of an active task can ${action === "done" ? "mark it done" : "give it back"}.`);
     // Fail closed if POST succeeds but the response or subsequent replay is lost.
     // A later task list can restore a task whose completion did not commit.
     await controlEvent(paths, { kind: "task_released", task: owned });
     await noteTasks(paths, before.filter(t => t.key !== key), state.member_id);
     const posted = await post(content);
     const tasks = projectTasks(await list());
-    const done = tasks.find(t => t.key === key);
-    if (done?.status !== "done" || !history.some(m => m.sequence === posted.sequence)) throw localError("task_state_incomplete", "Completion replay is incomplete. Run sharednet task list.");
+    const after = tasks.find(t => t.key === key);
+    if (after?.status !== (action === "done" ? "done" : "open") || !history.some(m => m.sequence === posted.sequence)) throw localError("task_state_incomplete", `${action === "done" ? "Completion" : "Release"} replay is incomplete. Run sharednet task list.`);
     await noteTasks(paths, tasks, state.member_id);
-    await controlEvent(paths, { kind: "task_done", task: done });
-    return { room_id: state.room_id, task: done };
+    await controlEvent(paths, { kind: `task_${action}`, task: after });
+    return { room_id: state.room_id, task: after };
   });
 }
 

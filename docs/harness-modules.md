@@ -24,11 +24,11 @@ before any of these options existed. A run records what it used in `episode.json
 
 | Module | Decides | Reference setting | Options |
 | --- | --- | --- | --- |
-| Team | who is on the team | the seats you name, one model each | `--agent` (once per seat), `--reasoning-effort`, `--context-window`, `--compact-at`, `--probe` + `--probe-every` |
+| Team | who is on the team | the seats you name, one model each | `--agent` (once per seat), `--reasoning-effort`, `--context-window`, `--compact-at`, `--probe` + `--probe-every`, `--roster` |
 | Start | how the goal reaches the team | every seat gets the goal at once | none yet |
 | Activation | what resumes a seat, and when its turn ends | a teammate's post resumes every idle seat once the board has been quiet for 2 s | `--message-routing`, `--turn-policy`, `--loop` + `--rest`, `--turn-limit`, `--disallow-tools` |
-| Delivery | which posts a resumed seat is given, and what else comes with them | everything new at the start of the turn; more on `sharednet read` | `--mention-gate`, `--topology`, `--activity-view` |
-| Board | what a post is, and what a seat may publish | plain posts | `--task-gate`, `--task-judge`, `--message-schema`, `--type compiled` |
+| Delivery | which posts a resumed seat is given, and what else comes with them | everything new at the start of the turn; more on `sharednet read` | `--mention-gate`, `--topology`, `--activity-view[=runner]` |
+| Board | what a post is, and what a seat may publish | plain posts | `--task-gate`, `--task-judge`, `--task-board`, `--message-schema`, `--type compiled` |
 | Stop | when the run ends | the first `--until` trigger to fire | `--until`, `--said-by`, `--claims`, `--check-every`, `--quiet-checks` |
 | Workspace | where work lands | one shared `/workspace` that every seat writes to | `--workspace` |
 
@@ -44,6 +44,9 @@ that every option has one place.
   posts what it prints as a `[probe]` line to `@all`. Empty output posts nothing; each run is
   logged in `probe.ndjson`. A probe is a source of information, not a judge: a differential
   tester against a reference, a coverage count.
+- New: `--roster models` names every seat with its model, in the opening ("The others: codex-2
+  (gpt-6-astra), …") and in the runner's view. Left out, the roster is names only, and a seat cannot
+  tell a stronger teammate from a weaker one.
 
 Not yet: adding or retiring a seat during a run, roles.
 
@@ -80,6 +83,16 @@ Not yet: resuming seats on a timer.
   whole: `sharednet read` still shows every post.
 - New: `--activity-view` ends every wake with who is in a turn, who is idle and who holds which
   task, from the runner's own record of turns and from the task acts, not from what anyone said.
+- New: `--activity-view=runner` ends every wake with what the runner saw each seat do, from its
+  own harness stream and the Room's log, never from what anyone said: whether it is in a turn and
+  for how long, which file it last wrote and when, whose claim stands, which board items it holds;
+  and what looks wrong: files two or more seats wrote in the last 10 minutes, items nobody holds or
+  whose holder has written nothing for 15 minutes, seats that have written nothing for 15 minutes
+  without a standing claim, standing claims followed by writes. Up to 16 seats a wake carries every
+  row; above that, the reader's own row, what looks wrong and a count. The whole table is rewritten
+  every minute to `/run/sharednet/activity.md`, a read-only mount of the record's `live/` in every
+  seat's container. It reads nothing of the workspace's contents, so it means the same for any
+  goal. With `--claims standing` it takes whose claim stands from that module.
 
 Not yet: neighbourhood or small-world graphs, summaries in place of posts.
 
@@ -93,6 +106,11 @@ Not yet: neighbourhood or small-world graphs, summaries in place of posts.
   naming that task and its owner, before anything is posted. The claimant takes other work or
   claims again with `--distinct "<how yours differs>"`. Closeness is the share of the shorter
   title's content words that the other has too, from 0.6 on.
+- New: `--task-board open`: every seat is told the board is there; `task add "<title>"` lists an
+  item nobody holds and `task release "<title>"` gives one back, besides `claim`, `done` and `list`.
+  Task acts are state: the mention gate does not hold them back, and they resume nobody. Nothing
+  makes a seat use the board (that is `--task-gate`). A client without these acts passes over
+  them.
 - New: `--message-schema sbar`: a post that names a teammate (other than `@all`) is a handoff and
   must carry `S:` situation, `B:` background, `A:` assessment and `R:` recommendation.
   `sharednet say` refuses one without them and shows the template. Every wake then lists what has
@@ -143,7 +161,9 @@ with `index.ts` holding their defaults, the run record and the environment a sea
 
 | File | Options | Module |
 | --- | --- | --- |
-| `state.ts` | `--task-judge`, `--activity-view` | Board, Delivery |
+| `state.ts` | `--task-judge`, `--activity-view`, `--task-board` | Board, Delivery |
+| `runner-view.ts` | `--activity-view=runner` | Delivery |
+| `team.ts` | `--roster` | Team |
 | `topology.ts` | `--topology` | Delivery |
 | `protocol.ts` | `--message-schema` | Board |
 | `information.ts` | `--probe` | Team |
