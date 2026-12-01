@@ -659,9 +659,8 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   const saidBy = option(parsed, "said-by") ?? "any";
   if (saidBy !== "any" && saidBy !== "all") throw localError("invalid_arguments", "--said-by is any or all.");
   if (saidBy === "all" && (namedMode !== undefined || requestedType === "compiled")) throw localError("invalid_arguments", "--said-by all is for plain board Rooms: not a frozen --harness-mode or a compiled Room.");
-  // How a claim stands: while it is the seat's latest line (left out, as always), or until the seat takes it back (standing).
   const claims = parseClaims(option(parsed, "claims"));
-  if (claims && saidBy !== "all") throw localError("invalid_arguments", "--claims standing changes how every seat's claim stands: it needs --said-by all.");
+  if (claims && saidBy !== "all") throw localError("invalid_arguments", "--claims standing needs --said-by all.");
   if (namedMode !== undefined && ["mention-gate", "task-gate", "message-routing"].some((name) => parsed.options.has(name))) {
     throw localError("invalid_arguments", "--harness-mode fixes the gate and routing controls; do not combine it with --mention-gate, --task-gate, or --message-routing.");
   }

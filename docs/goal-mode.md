@@ -108,28 +108,14 @@ the Room, as before. Give such a run a hard bound as well (`after`, `budget`): a
 agrees ends on that. `claims.ndjson` records each claim and each withdrawal, and `episode.json`
 records `said_by`. A seat that never joined the Room is not waited for.
 
-`--claims standing` (with `--said-by all`, opt-in) makes a claim a state instead of a message.
-An agent's claim stands from the line that makes it until the agent takes it back with a line
-that begins with `NOT DONE` (NOT, then the claim); answering a question or reporting a check
-leaves it standing. While its claim stands the agent rests: `@all`, lines that name nobody and
-the end of its `--loop self` rest no longer start its turns, and a line that names it does. Such
-a turn is handed the lines that name the agent, told how many others were said meanwhile and how
-to read them, and reminded that its claim stands. Every wake of every agent ends with the
-roster: whose claim stands, and the start of the last thing each agent said. The Room ends when
-every agent's claim stands and no turn has run for 15 seconds, so a turn an agent was named into
-finishes first. The opening states all this in one sentence, in place of the `--said-by all`
-sentence; nothing else in it changes. `episode.json` records `claims: "standing"` and, per agent,
-`standing.held_wakes`: the wakes that did not become a turn because its claim stood;
-`routing.ndjson` marks those wakes `claim_stands: true`, and `claims.ndjson` marks a withdrawal
-`withdrawn: true`. It is refused with a frozen `--harness-mode`, a compiled Room, `--resume-from`
-and `--turn-policy cooperative-v1`. Without the option a run is what it was, prompts and record
-alike (`goal-run-standing.test.ts` holds a run with the SWE-sweep baseline flags to hashes taken
-before it existed).
-
-Why: with `--said-by all` a claim stood only while it was the agent's latest line, so an agent
-that answered anyone had to claim again, and under `mentions-only` routing every `@all` woke
-every agent. In 64-seat SWE-sweep teams 78–99% of turns came after the agent's first claim, most
-of them only another claim or nothing; each is a full model call that reads the session again.
+`--claims standing` (with `--said-by all`, opt-in) makes a claim a state: it stands until the agent
+begins a message with NOT followed by its claim (`NOT DONE`); anything else it says leaves it
+standing. While its claim stands the agent rests: only a line that names it starts its next turn,
+not `@all`, an unaddressed line or the end of its `--loop self` rest. That turn is handed the lines
+that name it and the count of the others. The Room ends when every claim stands and no turn has run
+for 15 seconds. `episode.json` records `claims` and, per agent, `held_wakes` (wakes that did not
+become a turn); `routing.ndjson` marks those wakes `claim_stands: true`. Without the option a run is
+unchanged (`goal-run-standing.test.ts` pins one with the SWE-sweep baseline flags).
 
 `--quiet-checks` stops the runner from posting failing checks into the Room, for an
 experiment that must not intervene.

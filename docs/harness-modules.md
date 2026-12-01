@@ -109,11 +109,9 @@ out of the Room.
   it (the all-member stop of the report). A seat's claim stands until it says anything else.
   `--said-by any`, the reference setting, ends on the first seat's claim. See
   [goal-mode.md](goal-mode.md).
-- New: `--claims standing` (with `--said-by all`): a claim stands until its seat takes it back
-  (`NOT DONE`), and the run ends when every claim stands and no turn is running. It is for Stop,
-  and it also changes Activation and Delivery for the seats whose claim stands: they are woken
-  only by a line that names them, are handed those lines and the count of the others, and every
-  wake ends with the roster of standing claims and latest lines. Reference setting: left out.
+- New: `--claims standing` (with `--said-by all`): a claim stands until taken back (`NOT DONE`), a
+  seat whose claim stands is woken only by a line that names it, and the run ends when every claim
+  stands and no turn is running. For Stop; it also changes Activation for standing seats.
 
 Not yet: the verifier stop of the report.
 
@@ -149,7 +147,7 @@ with `index.ts` holding their defaults, the run record and the environment a sea
 | `topology.ts` | `--topology` | Delivery |
 | `protocol.ts` | `--message-schema` | Board |
 | `information.ts` | `--probe` | Team |
-| `standing.ts` | `--claims standing` | Stop (and Activation, Delivery for standing seats) |
+| `standing.ts` | `--claims standing` | Stop (and Activation for standing seats) |
 
 ## Rules for adding an option
 
