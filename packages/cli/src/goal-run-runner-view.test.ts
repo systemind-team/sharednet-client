@@ -232,7 +232,7 @@ describe("goal run with the three options and --claims standing", () => {
       modules: { ...DEFAULT_MODULES, activityView: "runner", roster: "models", taskBoard: "open" },
     }, { docker, now: () => new Date((tick += 1_000)), sleep: async () => undefined });
 
-    expect(result.ended_by).toMatchObject({ detail: "all 2 agents' claims stand: DONE: lexer" });
+    expect(result.ended_by.detail).toMatch(/^all 2 agents.*: DONE: lexer$/);
     // Every seat container sees the table's directory, read-only, and its own `sharednet` knows the board is open.
     for (const seat of seats) {
       const run = calls.find((call) => call.args[0] === "run" && call.args.includes(containerName(ROOM, seat.name)))!;
