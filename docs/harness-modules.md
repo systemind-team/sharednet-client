@@ -90,13 +90,14 @@ Not yet: resuming seats on a timer.
   team with no lead. Every item carries, from the seats' own tool calls and the task acts, who holds
   it and who helps, how long it has been held, the files written for it, when it last moved (a write,
   a command or a note) and whether it is stalled (nothing for 15 minutes), with its people's own
-  progress line; every seat is working (holds or helps an item, or writes without one) or free. A
+  progress line; every seat is working (in a turn, holding or helping an item, or writing without one) or free. A
   wake starts with the board: counts, the reader's items and who else writes their files, what
   changed since its last wake, items nobody holds, stalled items, free seats, writes no item covers,
   and the posts it was not handed, counted by item (up to 16 seats, every item held too). The runner
   names a free seat for an item nobody holds, one at a time. The board is `board.json` and
   `board.md` in the mounted `live/` directory; a seat's own `sharednet` reads it to name items by
-  number, to say on a claim who else is on the files it names (never to refuse it), and to end its
+  number, to say on a claim who else is on the files it names or on the same thing (a word few titles on
+  the board share; never to refuse it), and to end its
   commands with what changed on its items since it last looked.
 - New: `--activity-view=runner` ends every wake with what the runner saw each seat do, from its
   own harness stream and the Room's log, never from what anyone said: whether it is in a turn and

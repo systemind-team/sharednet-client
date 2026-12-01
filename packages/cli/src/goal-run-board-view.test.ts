@@ -82,6 +82,8 @@ describe("the board view", () => {
     expect(view.json().items[0]).toMatchObject({ status: "held", note: { text: "bisecting", by: "codex-1" } });
     expect(view.digest("codex-2")).toContain("Changed since your last turn: T1 moving again (codex-1)");
     view.room(act("codex-1", "done", "Fix the parser in src/parser.ts"));
+    expect(view.working("codex-1")).toBe(true);   // still in its turn
+    view.turn("codex-1", false);
     expect(view.working("codex-1")).toBe(false);
   });
 
@@ -99,7 +101,7 @@ describe("the board view", () => {
     const digest = view.digest("codex-1");
     expect(digest.split("\n").slice(0, 3)).toEqual([
       "The board (from every agent's tool calls and the task acts, not from what anyone said; the whole board is /run/sharednet/board.md):",
-      "Now: 1 items held (0 stalled), 1 nobody holds, 0 done; 2 agents working, 2 free.",
+      "Now: 1 items held (0 stalled), 1 nobody holds, 0 done; 4 agents working, 0 free.",   // every seat is in a turn
       "You hold T1 \"Parser\": for 0 min, last moved 0 min ago; files src/parser.ts",
     ]);
     expect(digest).toContain("Also writing your files: codex-2 (T1 src/parser.ts, 0 min ago)");
@@ -164,10 +166,14 @@ describe("the seat's side", () => {
   };
   it("names items by number, and tells a new title who is on the files it names", () => {
     expect([itemTitle(state, "2"), itemTitle(state, "T1"), itemTitle(state, "t1"), itemTitle(state, "9"), itemTitle(null, "2")]).toEqual(["Docs", state.items[0]!.title, state.items[0]!.title, "9", "2"]);
-    expect(overlapping(state, "Audit src/lex/ for bugs", "codex-2")).toEqual([{ item: "T1", title: state.items[0]!.title, holder: "codex-1", helpers: [], files: ["src/lex/token.ts"] }]);
+    expect(overlapping(state, "Audit src/lex/ for bugs", "codex-2")).toEqual([{ item: "T1", title: state.items[0]!.title, holder: "codex-1", helpers: [], files: ["src/lex/token.ts"], words: ["src"] }]);
     expect(overlapping(state, "Check parser.ts limits", "codex-2")).toHaveLength(1);
     expect(overlapping(state, "Audit the lexer", "codex-2")).toEqual([]);
     expect(overlapping(state, "Audit src/lex/ for bugs", "codex-1")).toEqual([]);
+    // Without a path: the words few titles share say what an item is about; words in most titles say nothing.
+    const many: BoardState = { ...state, items: Array.from({ length: 20 }, (_, i) => ({ ...state.items[1]!, id: i + 1, holder: `codex-${i + 3}`, status: "held" as const,
+      title: i === 4 ? "Audit the config package for repository bugs" : `Audit the ${["lexer", "parser", "vm", "codegen", "stdlib"][i % 5]} ${i} for repository bugs` })) };
+    expect(overlapping(many, "Inspect config parsing for repository bugs", "codex-1").map((hit) => [hit.item, hit.words])).toEqual([["T5", ["config"]]]);
   });
 
   it("ends a command with what changed on the seat's items since it last looked", () => {

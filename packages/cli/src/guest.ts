@@ -1264,7 +1264,7 @@ async function task(args: string[], dependencies: GuestDependencies): Promise<un
     // Who else is on the files a new item names: said, never refused (the board view).
     const others = (claimed: object) => {
       const on = board ? overlapping(board, title!, seatName(board, state.member_id)) : [];
-      return on.length ? { ...claimed, overlaps: on, note: "Others are on these files. `sharednet task join <number>` works on an item with them; your item stands either way." } : claimed;
+      return on.length ? { ...claimed, overlaps: on, note: "Others are on the same files or the same thing. `sharednet task join <number>` works on an item with them; your item stands either way." } : claimed;
     };
     // On an open board (--task-board open) task acts are state, not speech: the mention gate does not hold them back.
     if (dependencies.env.SHAREDNET_TASK_BOARD !== "open") await beforeSay(client, state, credential, dependencies);

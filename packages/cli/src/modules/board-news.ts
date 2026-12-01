@@ -1,11 +1,12 @@
 /**
  * The seat's side of `--activity-view=board`: what its own `sharednet` reads from the board the runner writes
  * (board-view.ts, mounted at /run/sharednet/board.json). Items are named by number (`12` or `T12`); a claim is told who
- * else is on the same files, and never refused for it; and any command a seat runs mid-turn ends with what changed on
+ * else is on the same files or the same thing, and never refused for it; and any command a seat runs mid-turn ends with what changed on
  * its items since it last looked, so news reaches it before its next wake.
  */
 import { readFile } from "node:fs/promises";
 import type { BoardItem, BoardState } from "./board-view.ts";
+import { titleTerms } from "./state.ts";
 
 const NEWS_AT_MOST = 3;
 
@@ -27,18 +28,26 @@ export function seatName(board: BoardState, memberId: string): string | null {
   return board.seats.find((seat) => seat.member_id === memberId)?.name ?? null;
 }
 
-/** Items someone else is on whose files, or whose title, a new title names: the paths in it, such as `src/a.ts` or `src/`. */
-export function overlapping(board: BoardState, title: string, me: string | null): Array<{ item: string; title: string; holder: string | null; helpers: string[]; files: string[] }> {
+/**
+ * Items someone else is on that a new title seems to name: a path in it (`src/a.ts`, `src/`) among their files or in their title,
+ * or a word that few titles on the board share (what the work is about, not how titles are phrased: a word in more than a tenth of
+ * them says nothing). Told on the claim, never a reason to refuse it.
+ */
+export function overlapping(board: BoardState, title: string, me: string | null): Array<{ item: string; title: string; holder: string | null; helpers: string[]; files: string[]; words: string[] }> {
   const paths = [...title.matchAll(/[\w.@+-]*[/.][\w./@+-]*\w/gu)].map((match) => match[0].replace(/^\.\//u, "")).filter((path) => path.includes("/") || /\.\w+$/u.test(path));
-  if (paths.length === 0) return [];
   const named = (file: string) => paths.some((path) => file === path || file.startsWith(`${path.replace(/\/$/u, "")}/`) || file.endsWith(`/${path}`));
+  const terms = new Map(board.items.map((item) => [item.id, titleTerms(item.title)]));
+  const rare = [...titleTerms(title)].filter((term) => {
+    const titles = [...terms.values()].filter((set) => set.has(term)).length;
+    return titles > 0 && titles <= Math.max(2, Math.floor(board.items.length / 10));
+  });
   return board.items
-    .filter((item) => (item.status === "held" || item.status === "stalled" || item.status === "open") && item.title !== title && item.holder !== me && !item.helpers.includes(me ?? ""))
-    .flatMap((item) => {
-      const files = item.files.map((file) => file.path).filter(named);
-      return files.length || paths.some((path) => item.title.includes(path)) ? [{ item: `T${item.id}`, title: item.title, holder: item.holder, helpers: item.helpers, files: files.slice(0, 5) }] : [];
-    })
-    .slice(0, 3);
+    .filter((item) => item.status !== "done" && item.title !== title && item.holder !== me && !item.helpers.includes(me ?? ""))
+    .map((item) => ({ item, files: item.files.map((file) => file.path).filter(named), words: rare.filter((term) => terms.get(item.id)!.has(term)), inTitle: paths.some((path) => item.title.includes(path)) }))
+    .filter((hit) => hit.files.length || hit.words.length || hit.inTitle)
+    .sort((a, b) => b.files.length + b.words.length - (a.files.length + a.words.length))
+    .slice(0, 3)
+    .map(({ item, files, words }) => ({ item: `T${item.id}`, title: item.title, holder: item.holder, helpers: item.helpers, files: files.slice(0, 5), words }));
 }
 
 /** What the seat last saw of its items: who was on them, whether stalled, and how far their writes went. */

@@ -88,10 +88,10 @@ export class BoardView extends RunnerView {
     if (!running) for (const offer of this.offered.values()) if (offer.seat === seat) offer.seat = null;
   }
 
-  /** Working (1) or free (0): holds or helps an item, or wrote in the workspace without one lately. */
+  /** Working (1) or free (0): in a turn, holding or helping an item, or wrote in the workspace without one lately. */
   working(seat: string): boolean {
     const last = this.loose.get(seat)?.at(-1);
-    return this.holds(seat) || (last !== undefined && this.options.now() - last.at < STALL_MS);
+    return this.state.get(seat)?.turnSince != null || this.holds(seat) || (last !== undefined && this.options.now() - last.at < STALL_MS);
   }
 
   /** Whether the seat holds or helps an item: what keeps a seat whose claim stands from resting. */
