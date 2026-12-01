@@ -5,6 +5,7 @@ import { isAbsolute, join, relative, resolve } from "node:path";
 import type { CompiledState } from "./compiled.ts";
 import type { ApiClient } from "./api-client.ts";
 import { CliError, localError } from "./errors.ts";
+import type { ClaimBoard } from "./modules/standing.ts";
 import { mentions, parseTrigger, saidIn, type Trigger } from "./triggers.ts";
 
 /**
@@ -188,6 +189,12 @@ export interface GoalWatchOptions {
    * while every one of them stands by it. A seat's claim stands until it says something else.
    */
   claimsByAll?: string[];
+  /**
+   * `goal run --claims standing` (modules/standing.ts), with `claimsByAll`: a claim stands until its seat takes it back,
+   * and the Goal ends when every claim stands and `quiet` says no turn has run for a while. The board is shared with
+   * the runner, which reads it to choose whom to wake.
+   */
+  standing?: { board: ClaimBoard; quiet: () => boolean };
 }
 
 /** The wait the runner sits in, bounded the way the service bounds every wait. */
@@ -201,6 +208,8 @@ const OUTAGE_CAP_MS = 30_000;
 const CLOSE_ATTEMPTS = 6;
 /** How often a budget is looked at while nothing is said. */
 const BUDGET_LOOK_MS = 5_000;
+/** How often a Room in which every claim stands looks again whether the turns have stopped. */
+const QUIET_LOOK_MS = 5_000;
 
 /**
  * A fetch that gives up on any one request after `limitMs`. A runner sits for hours, and a
@@ -363,6 +372,9 @@ export async function goalWatch(
   for (const check of checks) checkState.set(check.label, { passing: false, ranAt: null });
   let end: { trigger: string; detail: string | null } | null = null;
   let endedByService: GoalShape["ended_by"] = goal.ended_by;
+  const standingClaims = voters ? options.standing ?? null : null;
+  // Under --claims standing a failing check is said once for each set of standing claims, not on every look.
+  let checkedVersion = -1;
 
   const takeSnapshot = async (label: string) => {
     if (!snapshot) return;
@@ -459,6 +471,8 @@ export async function goalWatch(
       // Spend grows between messages, as turns end: look at it every few seconds.
       if (trigger.kind === "budget" && spend) waitMs = Math.min(waitMs, BUDGET_LOOK_MS);
     }
+    // Every claim stands and a turn may still be running: nothing will be said when it stops, so look again soon.
+    if (standingClaims?.board.allStand()) waitMs = Math.min(waitMs, QUIET_LOOK_MS);
     for (const check of checks) {
       const ranAt = checkState.get(check.label)!.ranAt;
       waitMs = Math.min(waitMs, ranAt === null ? 0 : ranAt + options.checkEveryMs - now);
@@ -498,6 +512,11 @@ export async function goalWatch(
         mentions(item.content, { memberId: goalSpeaker.member_id ?? "", name: goalSpeaker.name ?? null })
       ) {
         end = { trigger: "mention", detail: item.content.slice(0, 500) };
+      } else if (voters && standingClaims) {
+        // --claims standing: a claim stands until its seat takes it back; the end is judged below, once the lines are read.
+        if (!voters.has(sender)) continue;
+        const change = standingClaims.board.see(item);
+        if (change) await appendFile(claimLog, `${JSON.stringify({ at: new Date(lastMessageAt ?? 0).toISOString(), sequence: item.sequence, seat: sender, claim: change === "claim", ...(change === "withdraw" ? { withdrawn: true } : {}), standing: standingClaims.board.count, of: voters.size })}\n`);
       } else if (voters) {
         // Every seat has to stand by the claim. Saying it again renews it; saying anything else withdraws it.
         if (!voters.has(sender)) continue;
@@ -511,6 +530,25 @@ export async function goalWatch(
       }
     }
     if (items.length > 0) await takeSnapshot(`seq ${cursor}`);
+
+    // --claims standing: every claim stands and no turn has run for a while. A check decides when there is one; its
+    // failure is said to the last seat that claimed, once for this set of claims.
+    if (!end && standingClaims && standingClaims.board.allStand() && standingClaims.quiet()) {
+      const last = standingClaims.board.lastClaim!;
+      const claimed = said.find((trigger) => saidIn(last.content, trigger)) ?? said[0]!;
+      if (checks.length === 0) end = { trigger: claimed.label, detail: `all ${voters!.size} agents' claims stand: ${last.content.slice(0, 460)}` };
+      else if (standingClaims.board.version !== checkedVersion) {
+        checkedVersion = standingClaims.board.version;
+        for (const check of checks) {
+          const result = await evaluate(check, "claim");
+          if (result.passing) {
+            end = { trigger: check.label, detail: result.output.trim() || null };
+            break;
+          }
+          await feedback(`#${last.sequence} says done, but \`${check.command}\` still fails (exit ${result.exitCode}):\n\n${tail(result.output).trim() || "(no output)"}`, last.seat);
+        }
+      }
+    }
 
     // A claim of being done: the check decides when there is one, and a failing check is said back.
     if (!end && claim) {

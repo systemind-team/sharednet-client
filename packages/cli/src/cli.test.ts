@@ -333,6 +333,19 @@ describe("reach: forming a group from the account CLI", () => {
     expect(refused.requests).toEqual([]);
   });
 
+  it("takes --claims standing only with --said-by all, before anything is sent", async () => {
+    const alone = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "said: DONE", "--until", "after: 1h", "--claims", "standing"], []);
+    expect(alone.exitCode).not.toBe(0);
+    expect(alone.stderr.join(" ")).toContain("--claims standing changes how every seat's claim stands: it needs --said-by all.");
+    expect(alone.requests).toEqual([]);
+    const other = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "said: DONE", "--until", "after: 1h", "--said-by", "all", "--claims", "sticky"], []);
+    expect(other.stderr.join(" ")).toContain("--claims is standing");
+    expect(other.requests).toEqual([]);
+    // Accepted, it fails on the goal file that does not exist instead.
+    const taken = await harness(["goal", "run", "no-such-goal-file.md", "--agent", "codex", "--until", "said: DONE", "--until", "after: 1h", "--said-by", "all", "--claims", "standing"], []);
+    expect(taken.stderr.join(" ")).not.toContain("--claims");
+  });
+
   it("takes the three message routings and refuses any other, before anything is sent", async () => {
     const refused = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--message-routing", "loud"], []);
     expect(refused.exitCode).not.toBe(0);
