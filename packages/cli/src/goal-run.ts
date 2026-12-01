@@ -1432,18 +1432,19 @@ export async function runGoal(
       let writes = Promise.resolve();
       const command = turnCommand(seat, seat.session_id, input.webSearch ?? "live", turnLimitSeconds, codexBase, input.codexModel ?? {}, input.disallowedTools ?? []);
       if (input.taskGate && seat.driver === "claude-code") command.push("--settings", TASK_HOOK_SETTINGS);
-      view?.turn(seat.name, true);
+      if (view) void feed(() => view.turn(seat.name, true));
       const result = await exec(seat, command, {
         input: prompt,
         through: wake?.through ?? input.goalSequence,
         onLine: (line) => {
           reader.line(line);
-          view?.harness(seat.name, line);
+          // After the Room's log up to now, so that a claim made just before a write is known when the write comes in.
+          if (view) void feed(() => view.harness(seat.name, line));
           writes = writes.then(() => appendFile(stream, `${line}\n`));
         },
       });
       await writes;
-      view?.turn(seat.name, false);
+      if (view) void feed(() => view.turn(seat.name, false));
       if (result.stderr.trim()) await writeFile(join(directory, `turn-${number}.stderr.txt`), result.stderr);
       const reading = reader.reading;
       for (const [tool, calls] of Object.entries(reader.undeclaredTools)) seat.health.undeclared_tools[tool] = (seat.health.undeclared_tools[tool] ?? 0) + calls;
@@ -1547,10 +1548,15 @@ export async function runGoal(
     const rests = (name: string) => (board?.stands(name) ?? false) && !(boardView?.working(name) ?? false);
     const roomLog = view ? new RoomLog(join(input.out, "room.ndjson")) : null;
     let following = Promise.resolve();
-    /** Hands the view what the watcher has added to the Room's log since, one reader at a time. */
-    const follow = () => (following = following.then(async () => {
+    /**
+     * Hands the view what the watcher has added to the Room's log since, then one more thing (a turn starting or ending, a line of
+     * a seat's stream), one at a time and in order: a claim is known before the writes that follow it.
+     */
+    const feed = (then: () => void = () => undefined) => (following = following.then(async () => {
       for (const line of (await roomLog?.read()) ?? []) view?.room(line);
+      then();
     }));
+    const follow = () => feed();
 
     // Every seat starts once. Subsequent wakes follow the configured routing policy.
     /** When each seat that is failing now first failed; closed into `health.down_s` when it works again or the run ends. */
