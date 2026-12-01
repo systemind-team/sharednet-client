@@ -11,7 +11,7 @@ import { READ_OPTIONS, isGuestVerb, messageQueryFrom, runGuestVerb, type Command
 import { login } from "./login.ts";
 import { goalExport, goalWatch, parseUntilList, readGoalFile, startGoal, withRequestLimit } from "./goal.ts";
 import { readResumeSource } from "./goal-resume.ts";
-import { REASONING_EFFORTS, cliPackage, codexApi, discoverCodeProvenance, dockerRunner, isolationNames, parseAgents, parseDisallowedTools, prepareRun, runContainers, runGoal, type CodeProvenance, type DockerRunner, type ReasoningEffort } from "./goal-run.ts";
+import { REASONING_EFFORTS, cliPackage, codexApi, discoverCodeProvenance, dockerRunner, isolationNames, parseAgents, parseDisallowedTools, prepareRun, runContainers, runGoal, type CodeProvenance, type DockerRunner, type MessageRouting, type ReasoningEffort } from "./goal-run.ts";
 import { assertServeDemoGoalUnaddressed, parseServeDemoAgents, runServeGoalDemo, type ServeKickoff } from "./goal-serve-demo.ts";
 import { assertGoalRunHarnessAgentCount, getHarnessModeSpec, resolveGoalRunHarnessMode, resolveRuntimeHarnessMode, type RuntimeHarnessResolution } from "./harness-modes.ts";
 import { parseDuration } from "./triggers.ts";
@@ -687,8 +687,8 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   }
   const harnessMode = namedMode === undefined ? undefined : resolveGoalRunHarnessMode(namedMode);
   const type = harnessMode ? "board" : requestedType;
-  const manualMessageRouting = option(parsed, "message-routing");
-  if (manualMessageRouting !== undefined && manualMessageRouting !== "broadcast" && manualMessageRouting !== "mentions" && manualMessageRouting !== "mentions-only") throw localError("invalid_arguments", "--message-routing must be broadcast, mentions or mentions-only.");
+  const manualMessageRouting = option(parsed, "message-routing") as MessageRouting | undefined;
+  if (manualMessageRouting !== undefined && !["broadcast", "mentions", "mentions-only", "board"].includes(manualMessageRouting)) throw localError("invalid_arguments", "--message-routing must be broadcast, mentions, mentions-only or board.");
   const mentionGate = harnessMode?.profile.mention_gate ?? (parsed.options.get("mention-gate") === true);
   const taskGate = harnessMode?.profile.task_gate ?? (parsed.options.get("task-gate") === true);
   const messageRouting = harnessMode?.profile.message_routing ?? manualMessageRouting;
@@ -711,10 +711,13 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   if (!isDefaultModules(modules) && type === "compiled") {
     throw localError("invalid_arguments", "The module options are for plain board Rooms.");
   }
+  // The board view keeps the open board; board routing routes by it.
+  if (modules.activityView === "board" && modules.taskBoard !== "open") throw localError("invalid_arguments", "--activity-view=board keeps the open board: add --task-board open.");
+  if (messageRouting === "board" && modules.activityView !== "board") throw localError("invalid_arguments", "--message-routing board routes by the board: add --activity-view=board.");
   if (parsed.positionals.length !== 1) {
     throw localError(
       "invalid_arguments",
-      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model] [--agent claude-code[:model]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing]] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
+      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model] [--agent claude-code[:model]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing]] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
     );
   }
   const agents = parseAgents(parsed.repeated.get("agent") ?? []);

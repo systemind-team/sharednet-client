@@ -90,7 +90,7 @@ export class RoomLog {
   }
 }
 
-interface SeatState {
+export interface SeatState {
   turnSince: number | null;
   firstTurn: number | null;
   lastWrite: { at: number; path: string } | null;
@@ -112,11 +112,11 @@ export interface RunnerViewOptions {
 
 /** What the runner saw each seat do, kept from the seats' streams and the Room's log. */
 export class RunnerView {
-  private readonly state = new Map<string, SeatState>();
-  private readonly recentWrites: Array<{ at: number; seat: string; path: string }> = [];
-  private readonly taskActs: BoardMessage[] = [];
-  private readonly seats: readonly ViewSeat[];
-  private readonly options: RunnerViewOptions;
+  protected readonly state = new Map<string, SeatState>();
+  protected readonly recentWrites: Array<{ at: number; seat: string; path: string }> = [];
+  protected readonly taskActs: BoardMessage[] = [];
+  protected readonly seats: readonly ViewSeat[];
+  protected readonly options: RunnerViewOptions;
 
   constructor(seats: readonly ViewSeat[], options: RunnerViewOptions) {
     this.seats = seats;
@@ -183,12 +183,12 @@ export class RunnerView {
     ].join("\n");
   }
 
-  private stands(seat: string): boolean {
+  protected stands(seat: string): boolean {
     return this.options.stands ? this.options.stands(seat) : this.state.get(seat)?.claimAt !== null;
   }
 
   /** How long since the seat last wrote a file, or since its first turn if it never has; null before it started. */
-  private quietFor(seat: string): number | null {
+  protected quietFor(seat: string): number | null {
     const state = this.state.get(seat)!;
     const since = state.lastWrite?.at ?? state.firstTurn;
     return since === null ? null : this.options.now() - since;
@@ -255,30 +255,30 @@ export class RunnerView {
     return `Now: ${running} in a turn, ${this.seats.length - running} not; ${standing} of ${this.seats.length} claims stand.`;
   }
 
-  private tasks(): Task[] {
+  protected tasks(): Task[] {
     return this.taskActs.length ? projectTasks(this.taskActs) : [];
   }
 
-  private holder(task: Task): string | null {
+  protected holder(task: Task): string | null {
     return this.seatOf(task.owner_name ?? undefined, task.owner ?? undefined);
   }
 
-  private seatOf(name: string | null | undefined, memberId: string | null | undefined): string | null {
+  protected seatOf(name: string | null | undefined, memberId: string | null | undefined): string | null {
     const seat = this.seats.find((candidate) => (name && candidate.name === name) || (memberId && candidate.member_id === memberId));
     return seat?.name ?? null;
   }
 }
 
-function minutes(ms: number): string {
+export function minutes(ms: number): string {
   return `${Math.max(0, Math.round(ms / 60_000))} min`;
 }
 
-function excerpt(content: string): string {
+export function excerpt(content: string): string {
   const line = content.trim().split("\n")[0]!.replace(/\s+/gu, " ");
   return [...line].length <= SAID_CHARACTERS ? line : `${[...line].slice(0, SAID_CHARACTERS).join("")}…`;
 }
 
-function list(label: string, entries: readonly string[], most: number): string | null {
+export function list(label: string, entries: readonly string[], most: number): string | null {
   if (entries.length === 0) return null;
   const shown = entries.slice(0, most);
   return `${label}: ${shown.join("; ")}${entries.length > shown.length ? `; and ${entries.length - shown.length} more` : ""}`;

@@ -22,13 +22,19 @@ export interface Task {
   claim_sequence: number;
   done_sequence?: number;
   owner_name?: string | null;
+  /** Who else works on it (`join`), by member id; left out while nobody has joined. */
+  helpers?: string[];
+  helper_names?: Array<string | null>;
+  /** Its latest progress line (`note`), from its holder or a helper. */
+  note?: { text: string; sequence: number; by: string | null };
 }
 /**
  * A task act. `claim` and `done` are the board's first two; `add` (list an item nobody holds) and `release` (give one
- * back) came with `--task-board open`. A client that does not know an act passes over it.
+ * back) came with `--task-board open`, and so did `join` (work on an item someone holds) and `note` (say where it
+ * stands). A client that does not know an act passes over it.
  */
-export type TaskAct = "add" | "claim" | "release" | "done";
-const ACTS: readonly string[] = ["add", "claim", "release", "done"] satisfies readonly TaskAct[];
+export type TaskAct = "add" | "claim" | "release" | "done" | "join" | "note";
+const ACTS: readonly string[] = ["add", "claim", "release", "done", "join", "note"] satisfies readonly TaskAct[];
 export interface TaskBoard {
   /** Complete, ascending board history; implementations must paginate. */
   list(): Promise<BoardMessage[]>;
@@ -43,9 +49,10 @@ function titleKey(title: string): string {
 export function isTaskMessage(content: string): boolean {
   return content.startsWith(MARKER);
 }
-export function taskMessage(op: TaskAct, title: string): string {
+export function taskMessage(op: TaskAct, title: string, text?: string): string {
   titleKey(title);
-  return MARKER + JSON.stringify({ op, title: title.trim() });
+  if (op === "note" && !text?.trim()) throw localError("invalid_task_note", "A note says where the task stands: give it some text.");
+  return MARKER + JSON.stringify({ op, title: title.trim(), ...(op === "note" ? { text: text!.trim() } : {}) });
 }
 export function projectTasks(messages: BoardMessage[]): Task[] {
   const tasks = new Map<string, Task>();
@@ -56,16 +63,29 @@ export function projectTasks(messages: BoardMessage[]): Task[] {
       if (typeof act.title !== "string" || !ACTS.includes(act.op)) continue;
       const key = titleKey(act.title), task = tasks.get(key), who = message.sender.member_id;
       const held = task?.status === "claimed" && task.owner === who;
+      const helping = task?.status === "claimed" && (task.helpers ?? []).includes(who);
       // Whoever acts first wins: a title is listed or claimed once; only its holder gives it back or finishes it.
       if (act.op === "add" && !task) tasks.set(key, { key, title: act.title.trim(), owner: null, owner_name: null, status: "open", claim_sequence: message.sequence });
-      else if (act.op === "claim" && (!task || task.status === "open")) tasks.set(key, { key, title: task?.title ?? act.title.trim(), owner: who, owner_name: message.sender.name ?? null, status: "claimed", claim_sequence: message.sequence });
-      else if (act.op === "release" && held) Object.assign(task, { owner: null, owner_name: null, status: "open", claim_sequence: message.sequence });
+      else if (act.op === "claim" && (!task || task.status === "open")) tasks.set(key, { ...task, key, title: task?.title ?? act.title.trim(), owner: who, owner_name: message.sender.name ?? null, status: "claimed", claim_sequence: message.sequence });
+      // Given back by its holder, an item is nobody's: its helpers leave with it.
+      else if (act.op === "release" && held) { Object.assign(task, { owner: null, owner_name: null, status: "open", claim_sequence: message.sequence }); delete task.helpers; delete task.helper_names; }
+      else if (act.op === "release" && helping) leave(task!, who);
       else if (act.op === "done" && held) {
         task.status = "done"; task.done_sequence = message.sequence;
       }
+      // Anyone may work on an item someone holds; its holder and helpers say where it stands.
+      else if (act.op === "join" && task?.status === "claimed" && !held && !helping) {
+        task.helpers = [...(task.helpers ?? []), who]; task.helper_names = [...(task.helper_names ?? []), message.sender.name ?? null];
+      } else if (act.op === "note" && (held || helping) && typeof act.text === "string" && act.text.trim()) task!.note = { text: act.text.trim(), sequence: message.sequence, by: message.sender.name ?? null };
     } catch { /* Ordinary text or a malformed marker does not change tasks. */ }
   }
   return [...tasks.values()];
+}
+function leave(task: Task, who: string): void {
+  const at = (task.helpers ?? []).indexOf(who);
+  const helpers = (task.helpers ?? []).filter((_, i) => i !== at), names = (task.helper_names ?? []).filter((_, i) => i !== at);
+  if (helpers.length) Object.assign(task, { helpers, helper_names: names });
+  else { delete task.helpers; delete task.helper_names; }
 }
 /** The latest task act by someone else: what a claimant must have looked at before claiming. */
 export function latestForeignTaskSequence(messages: BoardMessage[], me: string): number {

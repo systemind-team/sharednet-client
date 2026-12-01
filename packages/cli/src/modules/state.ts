@@ -21,16 +21,16 @@ import type { Task } from "../board-controls.ts";
 import { localError } from "../errors.ts";
 
 export type TaskJudge = "off" | "lexical";
-/** `false`: no view. `true`: today's view (turns and tasks). `"runner"`: that and what the runner saw each seat do. */
-export type ActivityView = boolean | "runner";
+/** `false`: no view. `true`: today's view (turns and tasks). `"runner"`: that and what the runner saw each seat do. `"board"`: the board as the runner keeps it (board-view.ts). */
+export type ActivityView = boolean | "runner" | "board";
 export type TaskBoard = "off" | "open";
 
-/** `--activity-view` alone is today's view; `--activity-view=runner` the runner's. */
+/** `--activity-view` alone is today's view; `--activity-view=runner` the runner's; `--activity-view=board` the board's. */
 export function parseActivityView(raw: string | true | undefined): ActivityView {
   if (raw === undefined) return false;
   if (raw === true || raw === "tasks") return true;
-  if (raw === "runner") return "runner";
-  throw localError("invalid_arguments", "--activity-view is given alone, or as --activity-view=runner.");
+  if (raw === "runner" || raw === "board") return raw;
+  throw localError("invalid_arguments", "--activity-view is given alone, or as --activity-view=runner or --activity-view=board.");
 }
 
 export function parseTaskBoard(raw: string | undefined): TaskBoard {
