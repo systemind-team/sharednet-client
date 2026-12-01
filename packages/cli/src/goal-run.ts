@@ -1424,6 +1424,7 @@ export async function runGoal(
       let writes = Promise.resolve();
       const command = turnCommand(seat, seat.session_id, input.webSearch ?? "live", turnLimitSeconds, codexBase, input.codexModel ?? {}, input.disallowedTools ?? []);
       if (input.taskGate && seat.driver === "claude-code") command.push("--settings", TASK_HOOK_SETTINGS);
+      view?.turn(seat.name, true);
       const result = await exec(seat, command, {
         input: prompt,
         through: wake?.through ?? input.goalSequence,
@@ -1434,6 +1435,7 @@ export async function runGoal(
         },
       });
       await writes;
+      view?.turn(seat.name, false);
       if (result.stderr.trim()) await writeFile(join(directory, `turn-${number}.stderr.txt`), result.stderr);
       const reading = reader.reading;
       for (const [tool, calls] of Object.entries(reader.undeclaredTools)) seat.health.undeclared_tools[tool] = (seat.health.undeclared_tools[tool] ?? 0) + calls;
@@ -1593,10 +1595,8 @@ export async function runGoal(
       };
       while (!ended) {
         busy.add(seat.name);
-        view?.turn(seat.name, true);
         const { failed, started } = await runTurn(seat, prompt, wake).finally(() => {
           busy.delete(seat.name);
-          view?.turn(seat.name, false);
           if (board) idleSince = dependencies.now().getTime();
         });
         // A wake is acknowledged when its turn has happened: a failed turn keeps it, with its prompt, for the next try.

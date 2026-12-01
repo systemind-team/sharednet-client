@@ -48,8 +48,8 @@ export function isDefaultModules(modules: HarnessModules): boolean {
 export function describeModules(modules: HarnessModules): Record<string, unknown> {
   // A slot at its default adds nothing, so a record is what it was before the slot existed.
   return {
-    ...((modules.roster ?? "names") === "names" ? {} : { team: { roster: modules.roster } }),
     state: { task_judge: modules.taskJudge, activity_view: modules.activityView, ...((modules.taskBoard ?? "off") === "off" ? {} : { task_board: modules.taskBoard }) },
+    ...((modules.roster ?? "names") === "names" ? {} : { team: { roster: modules.roster } }),
     topology: modules.topology.kind === "islands" ? `islands:${modules.topology.count}` : "all",
     protocol: modules.messageSchema,
     information: modules.probe ? { probe: modules.probe.command, every_ms: modules.probe.everyMs } : null,
