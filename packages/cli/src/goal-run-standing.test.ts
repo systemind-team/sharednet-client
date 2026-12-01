@@ -354,11 +354,11 @@ describe("goal run --claims standing", () => {
       async request(method: string, path: string, _token: string, body?: unknown) {
         if (method === "GET" && path === `/rooms/${ROOM}`) return { room: { id: ROOM, type: "board", state: "open", goal }, memberships: [] };
         if (method === "GET" && path.startsWith(`/rooms/${ROOM}/wait?`)) {
-          await new Promise((resolve) => setTimeout(resolve, 1));
+          // The watcher asks for more only once it has read every line through `after`: only then has the board seen them.
           const after = Number(/after=(\d+)/.exec(path)![1]);
-          const items = said.filter((item) => item.sequence > after);
-          seen = Math.max(seen, ...items.map((item) => item.sequence));
-          return { items };
+          seen = Math.max(seen, after);
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          return { items: said.filter((item) => item.sequence > after) };
         }
         if (method === "POST" && path === `/rooms/${ROOM}/close`) return { room: { state: "closed", goal: { ...goal, ended_by: { ...(body as object), at: AT } } } };
         return {};
