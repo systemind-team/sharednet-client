@@ -21,6 +21,8 @@ export const BOARD_VIEW_HELP = `Each time you are woken, the message starts with
 
 /** An item that has not moved for this long is stalled; a seat that wrote without an item this recently is working. */
 const STALL_MS = 15 * 60_000;
+/** An offer to a seat whose turn never ends (its loop has stopped) lapses after this long. */
+const OFFER_MS = 10 * 60_000;
 /** How often the runner writes the board out and names free seats for items nobody holds. */
 export const BOARD_VIEW_EVERY_MS = 5_000;
 /** Writes to an item's files by seats outside it are shown for this long. */
@@ -40,9 +42,10 @@ export class BoardView extends RunnerView {
   private readonly items = new Map<string, Item>();
   /** The item each seat acted on last: its writes go to that item while it still holds or helps it. */
   private readonly current = new Map<string, string>();
-  private readonly untracked = new Map<string, { at: number; path: string }>();
+  /** Each seat's writes that no item of its own covered, the last STALL_MS of them: a claim or join soon after takes them in. */
+  private readonly loose = new Map<string, Array<{ at: number; path: string }>>();
   private readonly seen = new Map<string, Map<number, string>>();
-  private readonly offered = new Map<string, { seat: string | null; asked: Set<string> }>();
+  private readonly offered = new Map<string, { seat: string | null; at: number; asked: Set<string> }>();
   private projected: { acts: number; tasks: Task[] } = { acts: -1, tasks: [] };
   private readonly mineCache = new Map<string, { acts: number; current: string | undefined; tasks: Task[] }>();
 
@@ -55,7 +58,7 @@ export class BoardView extends RunnerView {
     for (const path of filesWritten(line, this.options.workspaces)) {
       if (path.startsWith("/")) continue;   // outside the workspace: the seat's own scratch
       if (key) this.itemOf(key).files.set(path, { at, seat });
-      else this.untracked.set(seat, { at, path });
+      else this.loose.set(seat, [...(this.loose.get(seat) ?? []).filter((write) => at - write.at < STALL_MS), { at, path }]);
     }
   }
 
@@ -65,10 +68,18 @@ export class BoardView extends RunnerView {
     const task = act && this.tasks().find((t) => t.key === keyOf(act.title));
     if (!act || !seat || !task) return;
     const item = this.itemOf(task.key), now = this.options.now();
-    if (act.op === "claim" && this.holder(task) === seat) [item.since, item.moved] = [now, now];
+    const took = (act.op === "claim" && this.holder(task) === seat) || (act.op === "join" && this.helpers(task).includes(seat));
+    if (act.op === "claim" && took) [item.since, item.moved] = [now, now];
     if (act.op === "join" || act.op === "note") item.moved = now;
     if (act.op === "claim" || act.op === "join" || act.op === "note") this.current.set(seat, task.key);
+    // What the seat wrote just before it took the item is the item's: work often starts before the claim, or the claim reaches the board after it.
+    if (took) {
+      for (const write of this.loose.get(seat) ?? []) if (now - write.at < RECENT_MS && !item.files.has(write.path)) item.files.set(write.path, { at: write.at, seat });
+      this.loose.delete(seat);
+    }
     if (task.status !== "open") this.offered.delete(task.key);
+    // An item given back is not offered to the seat that gave it back.
+    else if (act.op === "release") this.offered.set(task.key, { seat: null, at: now, asked: new Set([seat]) });
   }
 
   override turn(seat: string, running: boolean): void {
@@ -79,8 +90,13 @@ export class BoardView extends RunnerView {
 
   /** Working (1) or free (0): holds or helps an item, or wrote in the workspace without one lately. */
   working(seat: string): boolean {
-    const untracked = this.untracked.get(seat);
-    return this.mine(seat).length > 0 || (untracked !== undefined && this.options.now() - untracked.at < STALL_MS);
+    const last = this.loose.get(seat)?.at(-1);
+    return this.holds(seat) || (last !== undefined && this.options.now() - last.at < STALL_MS);
+  }
+
+  /** Whether the seat holds or helps an item: what keeps a seat whose claim stands from resting. */
+  holds(seat: string): boolean {
+    return this.mine(seat).length > 0;
   }
 
   /** Whether a post is about one of the seat's items: it names the item's number or one of its files, or comes from someone else on it. */
@@ -90,20 +106,29 @@ export class BoardView extends RunnerView {
     return this.mine(seat).some((task) => this.about(this.itemOf(task.key), ids, post.content) || (from !== null && from !== seat && this.members(task).includes(from)));
   }
 
-  /** Free seats out of a turn to name for items nobody holds: one seat per item at a time, longest free first, never twice. */
+  /**
+   * Free seats out of a turn to name for items nobody holds: one seat per item at a time, longest free first, never twice. An offer
+   * lasts until the seat's next turn ends, or OFFER_MS if it never comes; `withdraw` takes back one that could not be posted.
+   */
   offers(): Array<{ seat: string; id: number; title: string }> {
+    const now = this.options.now();
+    for (const offer of this.offered.values()) if (offer.seat !== null && now - offer.at >= OFFER_MS) offer.seat = null;
     const pending = new Set([...this.offered.values()].map((offer) => offer.seat));
     const free = this.seats.map((seat) => seat.name)
       .filter((name) => !pending.has(name) && !this.working(name) && this.state.get(name)!.turnSince === null && this.state.get(name)!.firstTurn !== null)
       .sort((a, b) => (this.quietFor(b) ?? 0) - (this.quietFor(a) ?? 0));
     return this.tasks().filter((task) => task.status === "open").flatMap((task) => {
-      const offer = this.offered.get(task.key) ?? { seat: null, asked: new Set<string>() };
+      const offer = this.offered.get(task.key) ?? { seat: null, at: now, asked: new Set<string>() };
       const seat = offer.seat === null ? free.find((name) => !offer.asked.has(name)) : undefined;
       if (!seat) return [];
       free.splice(free.indexOf(seat), 1);
-      offer.seat = seat; offer.asked.add(seat); this.offered.set(task.key, offer);
+      Object.assign(offer, { seat, at: now }); offer.asked.add(seat); this.offered.set(task.key, offer);
       return [{ seat, id: this.itemOf(task.key).id, title: task.title }];
     });
+  }
+
+  withdraw(offer: { seat: string; id: number }): void {
+    for (const pending of this.offered.values()) if (pending.seat === offer.seat) { pending.seat = null; pending.asked.delete(offer.seat); }
   }
 
   override digest(you: string, unshown: readonly Post[] = []): string {
@@ -173,7 +198,7 @@ export class BoardView extends RunnerView {
   private card(item: BoardItem, you: string | null): string {
     const now = this.options.now(), lead = you === null ? "" : item.holder === you ? "You hold " : "You help ";
     const state = item.status === "open" ? "nobody holds it" : item.status === "done" ? `done by ${item.holder ?? "someone"}`
-      : `${item.holder === you ? "" : `held by ${item.holder}, `}for ${minutes(now - item.since)}, last moved ${minutes(now - item.moved)} ago${item.status === "stalled" ? " (stalled)" : ""}`;
+      : `${item.holder === you ? "" : `held by ${item.holder ?? "someone"}, `}for ${minutes(now - item.since)}, last moved ${minutes(now - item.moved)} ago${item.status === "stalled" ? " (stalled)" : ""}`;
     return [
       `${lead}T${item.id} ${JSON.stringify(item.title)}: ${state}`,
       ...(item.helpers.length ? [`helpers ${item.helpers.join(", ")}`] : []),
@@ -192,7 +217,10 @@ export class BoardView extends RunnerView {
 
   private unitemized(you: string | null): string[] {
     const now = this.options.now();
-    return [...this.untracked].filter(([seat, write]) => seat !== you && this.mine(seat).length === 0 && now - write.at < RECENT_MS).map(([seat, write]) => `${seat} (${write.path})`);
+    return [...this.loose].flatMap(([seat, writes]) => {
+      const last = writes.at(-1);
+      return last && seat !== you && !this.holds(seat) && now - last.at < RECENT_MS ? [`${seat} (${last.path})`] : [];
+    });
   }
 
   /** What changed for each item since the reader's last digest, one line each. */
@@ -209,6 +237,7 @@ export class BoardView extends RunnerView {
       if (status === "done") return [`T${item.id} done by ${holder}`];
       if (status === "open") return [`T${item.id} nobody holds it now`];
       if (status === "stalled" && wasStatus !== "stalled") return [`T${item.id} stalled (${holder})`];
+      if (status === "held" && wasStatus === "stalled") return [`T${item.id} moving again (${holder})`];
       if (wasHolder !== item.holder) return [`T${item.id} now held by ${holder}`];
       return [`T${item.id} helpers now ${item.helpers.join(", ") || "none"}`];
     });
@@ -217,7 +246,7 @@ export class BoardView extends RunnerView {
   /** Whether a post names the item: its number (`T12`) or one of its files. */
   private about(item: Pick<Item, "id" | "files">, numbers: ReadonlySet<number>, content: string): boolean {
     if (numbers.has(item.id)) return true;
-    for (const path of item.files.keys()) if (content.includes(path)) return true;
+    for (const path of item.files.keys()) if (namesPath(content, path)) return true;
     return false;
   }
 
@@ -259,4 +288,12 @@ function taskAct(content: string): { op: string; title: string } | null {
 }
 
 const keyOf = (title: string) => title.toLowerCase().replace(/\s/gu, "");
+/** Whether a text names a path as a whole: `src/a.ts` in "see src/a.ts:12", not in "src/a.tsx" or "lib/src/a.ts" read as another file. */
+const namesPath = (content: string, path: string) => {
+  for (let at = content.indexOf(path); at !== -1; at = content.indexOf(path, at + 1)) {
+    const before = content[at - 1] ?? " ", after = content[at + path.length] ?? " ";
+    if (!/[\w./-]/u.test(before) && !/[\w-]/u.test(after) && !(after === "." && /\w/u.test(content[at + path.length + 1] ?? ""))) return true;
+  }
+  return false;
+};
 const numbersIn = (content: string) => new Set([...content.matchAll(/\bT(\d+)\b/gu)].map((match) => Number(match[1])));

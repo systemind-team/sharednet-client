@@ -54,9 +54,9 @@ describe("join and note", () => {
     const after = projectTasks([message(2, "a", "claim", "Parser"), message(3, "b", "join", "Parser"), message(4, "b", "release", "Parser")]);
     expect(after[0]).toMatchObject({ owner: "a", status: "claimed" });
     expect(after[0]!.helpers).toBeUndefined();
-    // Given back, an item keeps its helpers; the one who claims it next stops being one.
-    const passed = projectTasks([message(2, "a", "claim", "Parser"), message(3, "b", "join", "Parser"), message(4, "a", "release", "Parser"), message(5, "b", "claim", "Parser")]);
-    expect(passed[0]).toMatchObject({ owner: "b", status: "claimed" });
+    // Given back by its holder, an item is nobody's: its helpers leave with it, and do not come back under the next holder.
+    const passed = projectTasks([message(2, "a", "claim", "Parser"), message(3, "b", "join", "Parser"), message(4, "a", "release", "Parser"), message(5, "c", "claim", "Parser")]);
+    expect(passed[0]).toMatchObject({ owner: "c", status: "claimed" });
     expect(passed[0]!.helpers).toBeUndefined();
     expect(() => taskMessage("note", "Parser", " ")).toThrow(/note/);
   });
@@ -77,8 +77,10 @@ describe("the board view", () => {
     expect(view.json().items[0]!.status).toBe("held");
     clock.now += 2 * MIN;
     expect(view.json().items[0]!.status).toBe("stalled");
+    view.digest("codex-2");
     view.room(act("codex-1", "note", "Fix the parser in src/parser.ts", "bisecting"));
     expect(view.json().items[0]).toMatchObject({ status: "held", note: { text: "bisecting", by: "codex-1" } });
+    expect(view.digest("codex-2")).toContain("Changed since your last turn: T1 moving again (codex-1)");
     view.room(act("codex-1", "done", "Fix the parser in src/parser.ts"));
     expect(view.working("codex-1")).toBe(false);
   });
@@ -92,6 +94,7 @@ describe("the board view", () => {
     expect(view.digest("codex-2")).toContain("- T1 \"Parser\": held by codex-1, for 0 min, last moved 0 min ago; files src/parser.ts");
     view.harness("codex-2", write("/repo/src/parser.ts"));   // no item: working all the same, and on codex-1's file
     expect(view.working("codex-2")).toBe(true);
+    expect(view.holds("codex-2")).toBe(false);   // what keeps a standing claim from resting is an item, not a write
     view.room(act("codex-3", "add", "Lexer"));
     const digest = view.digest("codex-1");
     expect(digest.split("\n").slice(0, 3)).toEqual([
@@ -119,6 +122,8 @@ describe("the board view", () => {
     expect(view.concerns("codex-1", post("codex-3", "T1 is still red"))).toBe(true);
     expect(view.concerns("codex-1", post("codex-3", "src/parser.ts:12 breaks"))).toBe(true);
     expect(view.concerns("codex-1", post("codex-3", "T11 and #1 are other things"))).toBe(false);
+    expect(view.concerns("codex-1", post("codex-3", "src/parser.tsx and lib/src/parser.ts are other files"))).toBe(false);
+    expect(view.concerns("codex-1", post("codex-3", "(src/parser.ts.) and src/parser.ts:12"))).toBe(true);
     expect(view.concerns("codex-2", post("codex-3", "T1 is still red"))).toBe(false);
     view.room(act("codex-3", "join", "Parser"));
     expect(view.concerns("codex-1", post("codex-3", "anything at all"))).toBe(true);
@@ -135,6 +140,16 @@ describe("the board view", () => {
     expect(view.offers()).toEqual([{ seat: "codex-3", id: 3, title: "Docs" }]);
     view.room(act("codex-3", "claim", "Docs"));
     expect(view.offers()).toEqual([]);
+    // An offer that could not be posted is taken back; one whose seat never ends a turn lapses after 10 minutes.
+    view.room(act("codex-3", "release", "Docs"));
+    const [offer] = view.offers();
+    expect(offer).toEqual({ seat: "codex-4", id: 3, title: "Docs" });
+    view.withdraw(offer!);
+    expect(view.offers()).toEqual([{ seat: "codex-4", id: 3, title: "Docs" }]);
+    view.room(act("codex-2", "done", "Lexer"));
+    expect(view.offers()).toEqual([]);
+    clock.now += 10 * MIN;
+    expect(view.offers()).toEqual([{ seat: "codex-2", id: 3, title: "Docs" }]);
   });
 });
 
@@ -177,6 +192,9 @@ describe("--message-routing board", () => {
     expect(routeWake(wake, { name: "codex-2" }, seats, "board", concerns).messages.map((m) => m.sequence)).toEqual([2, 4]);
     expect(routeWake(wake, { name: "codex-3" }, seats, "board").messages).toEqual([]);
     expect(routeWake(wake, { name: "codex-3" }, seats, "mentions-only").messages.map((m) => m.sequence)).toEqual([3]);
+    // The runner's own @all lines (a probe) are machinery, and reach everyone.
+    const probe: WakeShape = { ...wake, messages: [{ sequence: 6, content: "@all [probe] 2 minutes have passed.", sender: { name: "runner" } }] };
+    expect(routeWake(probe, { name: "codex-3" }, seats, "board").messages.map((m) => m.sequence)).toEqual([6]);
     expect(roomRules({ seat: parseAgents(["codex"])[0]!, seats: parseAgents(["codex", "codex"]), messageRouting: "board" })[0]).toContain("by number (T12)");
     expect(parseActivityView("board")).toBe("board");
     expect(seatEnvironment({ ...DEFAULT_MODULES, activityView: "board", taskBoard: "open" })).toEqual(["-e", "SHAREDNET_TASK_BOARD=open", "-e", "SHAREDNET_ACTIVITY_VIEW=board"]);
@@ -214,7 +232,8 @@ describe("goal run with the board view and board routing", () => {
           add("codex-1", "DONE: parser");
           await seenThrough(lines.length + 1);
         }
-        if (name === "codex-2" && turn === 2) { add("codex-2", "DONE: lexer"); await seenThrough(lines.length + 1); }
+        // The last claim: once every claim stands the watcher waits for turns to end, so this turn does not wait for it.
+        if (name === "codex-2" && turn === 2) add("codex-2", "DONE: lexer");
         options.onLine?.(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 10 } }));
         return { code: 0, stdout: "", stderr: "" };
       }
@@ -248,14 +267,16 @@ describe("goal run with the board view and board routing", () => {
       roomId: ROOM, inviteToken: "rit_invite", goal: "Find and fix the bugs.", goalSequence: 1, until: goal.until, baseUrl: "http://127.0.0.1:3117", out, checkEveryMs: 60_000, quietChecks: true,
       loop: "self", restMs: 120_000, messageRouting: "board", mentionGate: true, saidBy: "all", claims: "standing",
       modules: { ...DEFAULT_MODULES, activityView: "board", taskBoard: "open" },
-    }, { docker, now: () => new Date((tick += 1_000)), sleep: async () => undefined });
+    // A sleep that yields: the board's writer loops every few seconds, and an instant sleep would spin it against the rest.
+    }, { docker, now: () => new Date((tick += 1_000)), sleep: () => new Promise((resolve) => setImmediate(resolve)) });
 
     expect(calls.some((call) => call.args.includes("SHAREDNET_ACTIVITY_VIEW=board"))).toBe(true);
     const turns = calls.filter((call) => call.args.includes(containerName(ROOM, "codex-2")) && call.args.includes("codex")).map((call) => call.input!);
     expect(turns[0]).toContain("Items have numbers, such as T12");
     const wake = turns[1]!;
     expect(wake.startsWith("The board (from every agent's tool calls")).toBe(true);
-    expect(wake).toMatch(/T1 "Fix the parser": held by codex-1, for \d+ min, last moved \d+ min ago; files src\/parser\.ts/);
+    // The test's clock moves a second a call, so the item may already count as stalled.
+    expect(wake).toMatch(/T1 "Fix the parser": held by codex-1, for \d+ min, last moved \d+ min ago( \(stalled\))?; files src\/parser\.ts/);
     // Neither @all nor codex-1's own DONE concerns an item of codex-2's: counted, not handed over.
     expect(wake).toContain("Posts not handed to you: 2 (no item: 2)");
     expect(wake).toContain("- codex-1 to all: \"@all parser half done\"");

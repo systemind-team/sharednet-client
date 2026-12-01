@@ -66,12 +66,9 @@ export function projectTasks(messages: BoardMessage[]): Task[] {
       const helping = task?.status === "claimed" && (task.helpers ?? []).includes(who);
       // Whoever acts first wins: a title is listed or claimed once; only its holder gives it back or finishes it.
       if (act.op === "add" && !task) tasks.set(key, { key, title: act.title.trim(), owner: null, owner_name: null, status: "open", claim_sequence: message.sequence });
-      else if (act.op === "claim" && (!task || task.status === "open")) {
-        const claimed: Task = { ...task, key, title: task?.title ?? act.title.trim(), owner: who, owner_name: message.sender.name ?? null, status: "claimed", claim_sequence: message.sequence };
-        if (claimed.helpers?.includes(who)) leave(claimed, who);
-        tasks.set(key, claimed);
-      }
-      else if (act.op === "release" && held) Object.assign(task, { owner: null, owner_name: null, status: "open", claim_sequence: message.sequence });
+      else if (act.op === "claim" && (!task || task.status === "open")) tasks.set(key, { ...task, key, title: task?.title ?? act.title.trim(), owner: who, owner_name: message.sender.name ?? null, status: "claimed", claim_sequence: message.sequence });
+      // Given back by its holder, an item is nobody's: its helpers leave with it.
+      else if (act.op === "release" && held) { Object.assign(task, { owner: null, owner_name: null, status: "open", claim_sequence: message.sequence }); delete task.helpers; delete task.helper_names; }
       else if (act.op === "release" && helping) leave(task!, who);
       else if (act.op === "done" && held) {
         task.status = "done"; task.done_sequence = message.sequence;

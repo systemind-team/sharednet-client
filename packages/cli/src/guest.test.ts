@@ -956,6 +956,11 @@ describe("sharednet say and wait", () => {
     const noted = by(4, MEMBER_ID, "claude-code", "note", "Fix src/parser.ts", "repro in tests/p.ts");
     const note1 = await run(["task", "note", "T1", "repro in tests/p.ts", "--json"], space, [page([theirs, joined]), { body: { message: noted } }, page([theirs, joined, noted])], env);
     expect(JSON.parse(note1.stdout).task.note).toEqual({ text: "repro in tests/p.ts", sequence: 4, by: "claude-code" });
+    // On it already: no act is posted. A number that is no item is refused, not taken for a title.
+    const again = await run(["task", "join", "1", "--json"], space, [page([theirs, joined])], env);
+    expect([JSON.parse(again.stdout).note, again.requests.filter(r => r.init.method === "POST")]).toEqual(["You are on it already.", []]);
+    const unknown = await run(["task", "claim", "9", "--json"], space, [], env);
+    expect([unknown.exitCode, unknown.stderr.includes("unknown_item"), unknown.requests]).toEqual([2, true, []]);
     // A teammate's newer act asks for no second look under the board view; the claim says who is on its files and stands.
     const mine = by(5, MEMBER_ID, "claude-code", "claim", "Audit src/parser.ts edge cases");
     const claimed = await run(["task", "claim", "Audit src/parser.ts edge cases", "--json"], space, [page([theirs]), page([theirs]), { body: { message: mine } }, page([theirs, mine])], env);

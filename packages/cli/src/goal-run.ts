@@ -13,7 +13,7 @@ import { TASK_HELP, MENTION_HELP, TASK_PROFILE, TASK_HOOK, TASK_HOOK_SETTINGS } 
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { appendFile, chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 
 import type { ApiClient } from "./api-client.ts";
@@ -530,7 +530,9 @@ export type MessageRouting = "broadcast" | "mentions" | "mentions-only" | "board
 export function routeWake(wake: WakeShape, seat: { name: string }, seats: Array<{ name: string; member_id?: string | null }>, mode: MessageRouting, concerns?: (message: WakeShape["messages"][number]) => boolean): WakeShape {
   if (mode === "broadcast") return wake;
   const me = seats.find(other => other.name === seat.name);
-  if (mode === "board") return { ...wake, messages: wake.messages.filter(message => mentions(message.content, { memberId: me?.member_id ?? "", name: seat.name }) || (concerns?.(message) ?? false)) };
+  // The runner's own @all lines (a probe, a check) are machinery, and reach everyone.
+  const fromRunnerToAll = (message: WakeShape["messages"][number]) => message.sender?.name === "runner" && mentions(message.content, { memberId: "", name: "all" });
+  if (mode === "board") return { ...wake, messages: wake.messages.filter(message => mentions(message.content, { memberId: me?.member_id ?? "", name: seat.name }) || fromRunnerToAll(message) || (concerns?.(message) ?? false)) };
   return { ...wake, messages: wake.messages.filter(message => {
     if (mentions(message.content, { memberId: "", name: "all" })) return true;
     const recipients = seats.filter(other => mentions(message.content, { memberId: other.member_id ?? "", name: other.name }));
@@ -1545,7 +1547,7 @@ export async function runGoal(
     const boardView = live && modules.activityView === "board" ? new BoardView(records, viewOptions) : null;
     const view = boardView ?? (live ? new RunnerView(records, viewOptions) : null);
     // --activity-view=board: a seat that holds or helps an item works on, though its claim stands.
-    const rests = (name: string) => (board?.stands(name) ?? false) && !(boardView?.working(name) ?? false);
+    const rests = (name: string) => (board?.stands(name) ?? false) && !(boardView?.holds(name) ?? false);
     const roomLog = view ? new RoomLog(join(input.out, "room.ndjson")) : null;
     let following = Promise.resolve();
     /**
@@ -1654,8 +1656,9 @@ export async function runGoal(
         // While the seat's claim stands: where its first passed-over wake began, and how many lines it was not handed.
         let heldFrom: number | null = null;
         let heldSaid = 0;
-        // Said since the last turn and not handed to the seat: the board counts them by item.
+        // Said since the last turn, within the seat's reach (`--topology`) and not handed to it: the board counts them by item.
         const passed: WakeShape["messages"] = [];
+        const unreached = (raw: WakeShape, handed: WakeShape) => reachable(raw, seat, records, modules.topology).messages.filter((message) => !handed.messages.includes(message) && !isTaskMessage(message.content));
         while (!ended) {
           const rest = restUntil === null || rests(seat.name) ? [] : ["--on", `after ${Math.max(1, Math.ceil((restUntil - dependencies.now().getTime()) / 1000))}s`];
           const waited = await exec(seat, ["sharednet", "wait", "--on", "message", "--on", "closed", ...rest, "--settle", "2s", "--ack", "manual", "--json"]);
@@ -1674,7 +1677,7 @@ export async function runGoal(
             const named = wake.messages.filter((message) => mentions(message.content, { memberId: seat.member_id ?? "", name: seat.name }));
             heldFrom ??= raw.from;
             heldSaid += raw.messages.length - named.length;
-            passed.push(...raw.messages.filter((message) => !named.includes(message) && !isTaskMessage(message.content)));
+            if (boardView) passed.push(...wake.messages.filter((message) => !named.includes(message) && !isTaskMessage(message.content)), ...unreached(raw, wake));
             await appendFile(join(input.out, "routing.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), seat: seat.name, wake_id: raw.wake_id, from: raw.from, through: raw.through, delivered: named.map((message) => message.sequence), model_wake: named.length > 0, claim_stands: true })}\n`);
             if (named.length > 0) {
               wake = { ...wake, from: heldFrom, messages: named };
@@ -1687,7 +1690,7 @@ export async function runGoal(
           const delivered = wake.messages.map(message => message.sequence);
           const rested = restUntil !== null && raw.fired.some(label => label.startsWith("after "));
           unrouted += raw.messages.length - delivered.length;
-          passed.push(...raw.messages.filter((message) => !delivered.includes(message.sequence) && !isTaskMessage(message.content)));
+          if (boardView) passed.push(...unreached(raw, wake));
           if (messageRouting !== "broadcast" || boardActsAreState || modules.topology.kind !== "all") await appendFile(join(input.out, "routing.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), seat: seat.name, wake_id: raw.wake_id, from: raw.from, through: raw.through, delivered, skipped: raw.messages.filter(m => !delivered.includes(m.sequence)).map(m => m.sequence), model_wake: delivered.length > 0 || rested, ...(rested ? { rested: true } : {}) })}\n`);
           if (delivered.length > 0 || rested || (messageRouting === "broadcast" && !boardActsAreState && modules.topology.kind === "all")) break;
           if (raw.wake_id) await exec(seat, ["sharednet", "ack", raw.wake_id, "--json"]);
@@ -1715,11 +1718,18 @@ export async function runGoal(
       while (view && live && !ended) {
         await follow();
         if (boardView) {
-          const state = JSON.stringify(boardView.json());
-          if (state !== written) await Promise.all([writeFile(join(live, "board.json"), (written = state)), writeFile(join(live, "board.md"), boardView.table())]);
-          for (const offer of boardView.offers()) {
+          const { at: _at, ...state } = boardView.json();
+          // Written whole and then renamed into place: a seat's `sharednet` never reads half a board.
+          if (JSON.stringify(state) !== written) {
+            written = JSON.stringify(state);
+            for (const [name, text] of [["board.json", JSON.stringify(boardView.json())], ["board.md", boardView.table()]] as const) {
+              await writeFile(join(live, `${name}.tmp`), text);
+              await rename(join(live, `${name}.tmp`), join(live, name));
+            }
+          }
+          for (const offer of ended ? [] : boardView.offers()) {
             await client.request("POST", `/rooms/${encodeURIComponent(input.roomId)}/owner-messages`, apiKey, { content: `@${offer.seat} T${offer.id} ${JSON.stringify(offer.title)} is on the board and nobody holds it; you are free. \`sharednet task claim ${offer.id}\` takes it.`, as: "runner" })
-              .catch((error: unknown) => log(`goal: an offer was not posted (${error instanceof CliError ? error.code : "error"})\n`));
+              .catch((error: unknown) => { boardView.withdraw(offer); log(`goal: an offer was not posted (${error instanceof CliError ? error.code : "error"})\n`); });
           }
         } else await writeFile(join(live, "activity.md"), view.table());
         const every = boardView ? BOARD_VIEW_EVERY_MS : RUNNER_VIEW_EVERY_MS;

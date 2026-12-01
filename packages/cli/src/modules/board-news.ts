@@ -33,7 +33,7 @@ export function overlapping(board: BoardState, title: string, me: string | null)
   if (paths.length === 0) return [];
   const named = (file: string) => paths.some((path) => file === path || file.startsWith(`${path.replace(/\/$/u, "")}/`) || file.endsWith(`/${path}`));
   return board.items
-    .filter((item) => (item.status === "held" || item.status === "stalled" || item.status === "open") && item.holder !== me && !item.helpers.includes(me ?? ""))
+    .filter((item) => (item.status === "held" || item.status === "stalled" || item.status === "open") && item.title !== title && item.holder !== me && !item.helpers.includes(me ?? ""))
     .flatMap((item) => {
       const files = item.files.map((file) => file.path).filter(named);
       return files.length || paths.some((path) => item.title.includes(path)) ? [{ item: `T${item.id}`, title: item.title, holder: item.holder, helpers: item.helpers, files: files.slice(0, 5) }] : [];

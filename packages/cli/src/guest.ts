@@ -1239,6 +1239,9 @@ async function task(args: string[], dependencies: GuestDependencies): Promise<un
   // --activity-view=board: the runner's board, where an item is also named by its number (12 or T12).
   const board = dependencies.env.SHAREDNET_ACTIVITY_VIEW === "board" ? await readBoard(dependencies.env.SHAREDNET_BOARD_FILE ?? BOARD_JSON) : null;
   const title = reference === undefined ? undefined : itemTitle(board, reference);
+  if (dependencies.env.SHAREDNET_ACTIVITY_VIEW === "board" && reference !== undefined && /^T?\d+$/iu.test(reference.trim()) && title === reference) {
+    throw localError("unknown_item", `No item ${reference} is on the board${board ? "" : " yet"}: name the item by its title, or see the numbers with sharednet task list.`);
+  }
   const { client, state, credential } = await currentSeat(dependencies, stringOption(parsed, "as"));
   if (credential.room_type === "compiled") throw localError("invalid_room_type", "Title tasks are for plain board Rooms; compiled Rooms use acts.");
   const paths = controlPaths(dependencies.env, state);
@@ -1315,10 +1318,13 @@ async function task(args: string[], dependencies: GuestDependencies): Promise<un
     // join (work on an item someone holds) and note (say where it stands): state, checked against the replay.
     if (action === "join" || action === "note") {
       if (owned?.status !== "claimed") throw localError("task_not_held", `Nobody holds ${JSON.stringify(title)}: claim it instead.`);
-      if (action === "note" && owned.owner !== state.member_id && !owned.helpers?.includes(state.member_id)) throw localError("task_not_yours", "An item's holder and helpers note it: join it first.");
+      const on = owned.owner === state.member_id || (owned.helpers ?? []).includes(state.member_id);
+      if (action === "note" && !on) throw localError("task_not_yours", "An item's holder and helpers note it: join it first.");
+      if (action === "join" && on) return { room_id: state.room_id, task: owned, note: "You are on it already." };
       const posted = await post(content);
       const after = projectTasks(await list()).find(t => t.key === key);
-      if (!history.some(m => m.sequence === posted.sequence)) throw localError("task_state_incomplete", "The task act did not replay. Run sharednet task list.");
+      const took = action === "join" ? (after?.helpers ?? []).includes(state.member_id) : after?.note?.sequence === posted.sequence;
+      if (!took || !history.some(m => m.sequence === posted.sequence)) throw localError("task_state_incomplete", `The ${action} did not take (the item may have changed hands). Run sharednet task list.`);
       await controlEvent(paths, { kind: `task_${action}`, task: after });
       return { room_id: state.room_id, task: after };
     }
