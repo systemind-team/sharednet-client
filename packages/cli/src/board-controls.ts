@@ -41,10 +41,22 @@ export interface TaskBoard {
   post(content: string): Promise<BoardMessage>;
 }
 const MARKER = "[sharednet-task:v1] ";
+/** What makes two titles one task: the title without case or whitespace. */
+export const taskKey = (title: string): string => title.toLowerCase().replace(/\s/gu, "");
 function titleKey(title: string): string {
-  const key = title.toLowerCase().replace(/\s/gu, "");
+  const key = taskKey(title);
   if (!key) throw localError("invalid_task_title", "A task needs a nonempty title.");
   return key;
+}
+/** A task act's op, title and (for a note) text, or null for a line that is none: ordinary text, a malformed marker. */
+export function readTaskAct(content: string): { op: string; title: string; text?: unknown } | null {
+  if (!content.startsWith(MARKER)) return null;
+  try {
+    const act = JSON.parse(content.slice(MARKER.length)) as { op?: unknown; title?: unknown; text?: unknown };
+    return typeof act.op === "string" && typeof act.title === "string" && taskKey(act.title) ? { op: act.op, title: act.title, text: act.text } : null;
+  } catch {
+    return null;
+  }
 }
 export function isTaskMessage(content: string): boolean {
   return content.startsWith(MARKER);
@@ -57,27 +69,24 @@ export function taskMessage(op: TaskAct, title: string, text?: string): string {
 export function projectTasks(messages: BoardMessage[]): Task[] {
   const tasks = new Map<string, Task>();
   for (const message of [...messages].sort((a, b) => a.sequence - b.sequence)) {
-    if (!message.content.startsWith(MARKER) || !message.sender?.member_id) continue;
-    try {
-      const act = JSON.parse(message.content.slice(MARKER.length));
-      if (typeof act.title !== "string" || !ACTS.includes(act.op)) continue;
-      const key = titleKey(act.title), task = tasks.get(key), who = message.sender.member_id;
-      const held = task?.status === "claimed" && task.owner === who;
-      const helping = task?.status === "claimed" && (task.helpers ?? []).includes(who);
-      // Whoever acts first wins: a title is listed or claimed once; only its holder gives it back or finishes it.
-      if (act.op === "add" && !task) tasks.set(key, { key, title: act.title.trim(), owner: null, owner_name: null, status: "open", claim_sequence: message.sequence });
-      else if (act.op === "claim" && (!task || task.status === "open")) tasks.set(key, { ...task, key, title: task?.title ?? act.title.trim(), owner: who, owner_name: message.sender.name ?? null, status: "claimed", claim_sequence: message.sequence });
-      // Given back by its holder, an item is nobody's: its helpers leave with it.
-      else if (act.op === "release" && held) { Object.assign(task, { owner: null, owner_name: null, status: "open", claim_sequence: message.sequence }); delete task.helpers; delete task.helper_names; }
-      else if (act.op === "release" && helping) leave(task!, who);
-      else if (act.op === "done" && held) {
-        task.status = "done"; task.done_sequence = message.sequence;
-      }
-      // Anyone may work on an item someone holds; its holder and helpers say where it stands.
-      else if (act.op === "join" && task?.status === "claimed" && !held && !helping) {
-        task.helpers = [...(task.helpers ?? []), who]; task.helper_names = [...(task.helper_names ?? []), message.sender.name ?? null];
-      } else if (act.op === "note" && (held || helping) && typeof act.text === "string" && act.text.trim()) task!.note = { text: act.text.trim(), sequence: message.sequence, by: message.sender.name ?? null };
-    } catch { /* Ordinary text or a malformed marker does not change tasks. */ }
+    const act = readTaskAct(message.content);
+    if (!act || !ACTS.includes(act.op) || !message.sender?.member_id) continue;
+    const key = taskKey(act.title), task = tasks.get(key), who = message.sender.member_id;
+    const held = task?.status === "claimed" && task.owner === who;
+    const helping = task?.status === "claimed" && (task.helpers ?? []).includes(who);
+    // Whoever acts first wins: a title is listed or claimed once; only its holder gives it back or finishes it.
+    if (act.op === "add" && !task) tasks.set(key, { key, title: act.title.trim(), owner: null, owner_name: null, status: "open", claim_sequence: message.sequence });
+    else if (act.op === "claim" && (!task || task.status === "open")) tasks.set(key, { ...task, key, title: task?.title ?? act.title.trim(), owner: who, owner_name: message.sender.name ?? null, status: "claimed", claim_sequence: message.sequence });
+    // Given back by its holder, an item is nobody's: its helpers leave with it.
+    else if (act.op === "release" && held) { Object.assign(task, { owner: null, owner_name: null, status: "open", claim_sequence: message.sequence }); delete task.helpers; delete task.helper_names; }
+    else if (act.op === "release" && helping) leave(task!, who);
+    else if (act.op === "done" && held) {
+      task.status = "done"; task.done_sequence = message.sequence;
+    }
+    // Anyone may work on an item someone holds; its holder and helpers say where it stands.
+    else if (act.op === "join" && task?.status === "claimed" && !held && !helping) {
+      task.helpers = [...(task.helpers ?? []), who]; task.helper_names = [...(task.helper_names ?? []), message.sender.name ?? null];
+    } else if (act.op === "note" && (held || helping) && typeof act.text === "string" && act.text.trim()) task!.note = { text: act.text.trim(), sequence: message.sequence, by: message.sender.name ?? null };
   }
   return [...tasks.values()];
 }
