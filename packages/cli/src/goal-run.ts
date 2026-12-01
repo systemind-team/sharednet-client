@@ -4,6 +4,7 @@ import { DEFAULT_MODULES, describeModules, seatEnvironment, type HarnessModules 
 import { PROBE_HELP, probeMessage } from "./modules/information.ts";
 import { SBAR_HELP, renderRequests, requestsFor } from "./modules/protocol.ts";
 import { ACTIVITY_HELP, TASK_JUDGE_HELP, renderActivity } from "./modules/state.ts";
+import { ClaimBoard, QUIET_MS, claimWord, namesSeat, restingWakePrompt, standingRule, type Claims } from "./modules/standing.ts";
 import { reachable, topologyHelp } from "./modules/topology.ts";
 import { TASK_HELP, MENTION_HELP, TASK_PROFILE, TASK_HOOK, TASK_HOOK_SETTINGS } from "./task-guard.ts";
 import { execFile, spawn } from "node:child_process";
@@ -17,7 +18,7 @@ import { CliError, localError } from "./errors.ts";
 import { claimsInWords, goalWatch, type GoalWatchResult } from "./goal.ts";
 import { earlierRoomFile, earlierRoomMarkdown, newcomerNote, planMembers, planResume, resumePrompt, roomControls, usageSince, type FreshReason, type MemberTakeUp, type ResumeSource } from "./goal-resume.ts";
 import { assertGoalRunHarnessAgentCount, type GoalRunHarnessResolution } from "./harness-modes.ts";
-import { mentions } from "./triggers.ts";
+import { mentions, parseTrigger, saidIn } from "./triggers.ts";
 
 /**
  * `goal run`: the goal Room, the Agents that work on it, and the runner that
@@ -573,7 +574,7 @@ const COOPERATIVE_TURNS = [
 const COOPERATIVE_REMINDER = "Continue under the cooperative-turn policy: complete one bounded work unit, publish actionable results with sharednet say, then finish your response and end your turn. If blocked, request what you need and yield; do not poll or wait. A handoff is not DONE.";
 
 /** What one Agent is told first: who it is, the goal, how the Room ends, and how to speak. */
-export function openingPrompt(input: { seat: AgentSpec; seats: Array<AgentSpec & { member_id?: string | null }>; roomType?: "board" | "compiled"; roomId: string; goal: string; goalSequence: number; until: string[]; saidBy?: "any" | "all"; mentionGate?: boolean; taskGate?: boolean; messageRouting?: MessageRouting; turnPolicy?: TurnPolicy; modules?: HarnessModules; loop?: SeatLoop; restMs?: number }): string {
+export function openingPrompt(input: { seat: AgentSpec; seats: Array<AgentSpec & { member_id?: string | null }>; roomType?: "board" | "compiled"; roomId: string; goal: string; goalSequence: number; until: string[]; saidBy?: "any" | "all"; claims?: Claims; mentionGate?: boolean; taskGate?: boolean; messageRouting?: MessageRouting; turnPolicy?: TurnPolicy; modules?: HarnessModules; loop?: SeatLoop; restMs?: number }): string {
   const others = input.seats.filter((seat) => seat.name !== input.seat.name).map((seat) => input.roomType === "compiled" ? `${seat.name} (${seat.member_id ?? "not seated"})` : seat.name);
   const single = input.seats.length === 1;
   // A pattern is put in words: shown as written, it gets posted as written (docs/decisions/2026-11-29-goal-run-is-a-reliable-pipe.md, D5).
@@ -591,7 +592,10 @@ export function openingPrompt(input: { seat: AgentSpec; seats: Array<AgentSpec &
     `The Room ends when the first of these happens: ${claim.shown.join("; ")}.`,
     ...(claim.imperative !== null
       ? [input.saidBy === "all"
-        ? `${claim.imperative} in the Room only when you believe the goal is met. The Room ends on it only when every agent has said it and stands by it: your claim stands until you say anything else in the Room, and saying it again renews it.`
+        ? input.claims === "standing"
+          // --claims standing (modules/standing.ts): the claim is a state, and a seat whose claim stands rests.
+          ? standingRule({ imperative: claim.imperative, word: claimWord(input.until), seat: input.seat.name, selfLoop: input.loop === "self" })
+          : `${claim.imperative} in the Room only when you believe the goal is met. The Room ends on it only when every agent has said it and stands by it: your claim stands until you say anything else in the Room, and saying it again renews it.`
         : `${claim.imperative} in the Room only when you believe the goal is met: saying it runs the check.`]
       : []),
     "",
@@ -971,6 +975,12 @@ export interface GoalRunInput {
    * `all`: only when every seat has said it and stands by it; a seat withdraws by saying anything else.
    */
   saidBy?: "any" | "all";
+  /**
+   * `standing` (modules/standing.ts), with `saidBy: "all"`: a claim stands until its seat takes it back, a seat whose
+   * claim stands is woken only by a line that names it, every wake ends with the roster, and the Goal ends when every
+   * claim stands and no turn is running. Left out, claims are as `saidBy` has always meant.
+   */
+  claims?: Claims;
   /** A canonical treatment selected by --harness-mode. Omission preserves legacy ad-hoc flags. */
   harnessMode?: GoalRunHarnessResolution;
   /** Tests and artifact builders may supply provenance; source runs discover repository and package identity. */
@@ -1058,6 +1068,10 @@ export async function runGoal(
   // Whose claim ends the Goal: any one seat's (as always), or only every seat's together.
   const saidBy = input.saidBy ?? "any";
   if (saidBy === "all" && !input.until.some((trigger) => trigger.startsWith("said "))) throw localError("invalid_arguments", "--said-by all needs a claim to count: add --until \"said: DONE\".");
+  const claims = input.claims;
+  if (claims !== undefined && claims !== "standing") throw localError("invalid_arguments", "--claims is standing.");
+  if (claims && saidBy !== "all") throw localError("invalid_arguments", "--claims standing changes how every seat's claim stands: it needs --said-by all.");
+  if (claims && (input.harnessMode || input.roomType === "compiled" || input.resume || turnPolicy !== "legacy")) throw localError("invalid_arguments", "--claims standing is for plain board Rooms: not a frozen --harness-mode, a compiled Room, --resume-from or --turn-policy cooperative-v1.");
   // What the prompts and the controls take: nothing at all for an ordinary run.
   const selfLoop = loop === "self" ? { loop, restMs } : {};
   if (
@@ -1496,6 +1510,20 @@ export async function runGoal(
       }
     };
 
+    // --claims standing (modules/standing.ts): whose claim stands, read from the Room by the watcher and asked here
+    // whom to wake; and when the last turn ended, so the Room ends only once the turns have stopped. Null otherwise.
+    const saidTriggers = claims ? input.until.flatMap((raw) => {
+      const trigger = raw.startsWith("said ") ? parseTrigger(raw, 0) : null;
+      return trigger?.kind === "said" ? [trigger] : [];
+    }) : [];
+    const isClaim = (content: string) => saidTriggers.some((trigger) => saidIn(content, trigger));
+    const board = claims ? new ClaimBoard(records, isClaim) : null;
+    const word = claims ? claimWord(input.until) : null;
+    let idleSince = board ? dependencies.now().getTime() : 0;
+    const quiet = () => busy.size === 0 && dependencies.now().getTime() - idleSince >= QUIET_MS;
+    /** Wakes that did not start a turn because the seat's claim stood, per seat. */
+    const heldWakes: Record<string, number> = Object.fromEntries(board ? records.map((seat) => [seat.name, 0]) : []);
+
     // Every seat starts once. Subsequent wakes follow the configured routing policy.
     /** When each seat that is failing now first failed; closed into `health.down_s` when it works again or the run ends. */
     const downSince = new Map<string, number>();
@@ -1506,7 +1534,7 @@ export async function runGoal(
       seat.health.down_s += Math.max(0, Math.round((dependencies.now().getTime() - since) / 1_000));
     };
     const seatLoop = async (seat: SeatRecord) => {
-      let prompt = openingPrompt({ seat, seats: records, roomType: input.roomType, roomId: input.roomId, goal: input.goal, goalSequence: input.goalSequence, until: input.until, mentionGate: input.mentionGate, taskGate: input.taskGate, messageRouting, turnPolicy, modules, ...selfLoop, ...(saidBy === "all" ? { saidBy } : {}) });
+      let prompt = openingPrompt({ seat, seats: records, roomType: input.roomType, roomId: input.roomId, goal: input.goal, goalSequence: input.goalSequence, until: input.until, mentionGate: input.mentionGate, taskGate: input.taskGate, messageRouting, turnPolicy, modules, ...selfLoop, ...(saidBy === "all" ? { saidBy } : {}), ...(claims ? { claims } : {}) });
       // A seat taken up again resumes its own session with the new goal and what has changed; a seat
       // that starts fresh in such a run gets the whole opening, and is told the swarm has worked before.
       let taken = resume?.seats.get(seat.name) ?? null;
@@ -1556,7 +1584,10 @@ export async function runGoal(
       };
       while (!ended) {
         busy.add(seat.name);
-        const { failed, started } = await runTurn(seat, prompt, wake).finally(() => busy.delete(seat.name));
+        const { failed, started } = await runTurn(seat, prompt, wake).finally(() => {
+          busy.delete(seat.name);
+          if (board) idleSince = dependencies.now().getTime();
+        });
         // A wake is acknowledged when its turn has happened: a failed turn keeps it, with its prompt, for the next try.
         if (!failed && wake?.wake_id) await exec(seat, ["sharednet", "ack", wake.wake_id, "--json"]);
         if (taken) {
@@ -1586,8 +1617,12 @@ export async function runGoal(
         const restUntil = loop === "self" ? dependencies.now().getTime() + restMs : null;
         // Said since the last turn and not handed to this seat: its rest prompt counts them.
         let unrouted = 0;
+        // --claims standing: while the seat's claim stands, what is said to it piles up here until a line names it.
+        let heldFrom: number | null = null;
+        let heldSaid = 0;
         while (!ended) {
-          const rest = restUntil === null ? [] : ["--on", `after ${Math.max(1, Math.ceil((restUntil - dependencies.now().getTime()) / 1000))}s`];
+          // A seat whose claim stands has no rest to end: only a line that names it starts its next turn.
+          const rest = restUntil === null || board?.stands(seat.name) ? [] : ["--on", `after ${Math.max(1, Math.ceil((restUntil - dependencies.now().getTime()) / 1000))}s`];
           const waited = await exec(seat, ["sharednet", "wait", "--on", "message", "--on", "closed", ...rest, "--settle", "2s", "--ack", "manual", "--json"]);
           if (ended) return;
           // A wait that fails (the service out of reach, an answer cut short) is tried again like a turn that fails.
@@ -1600,6 +1635,19 @@ export async function runGoal(
           if (raw.fired.includes("closed")) return;
           wake = reachable(routeWake(raw, seat, records, messageRouting), seat, records, modules.topology);
           if (input.taskGate) wake = withoutTaskActs(wake);
+          if (board?.stands(seat.name)) {
+            const named = wake.messages.filter((message) => namesSeat(message.content, seat));
+            heldFrom ??= raw.from;
+            heldSaid += raw.messages.length - named.length;
+            await appendFile(join(input.out, "routing.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), seat: seat.name, wake_id: raw.wake_id, from: raw.from, through: raw.through, delivered: named.map((message) => message.sequence), skipped: raw.messages.filter((message) => !named.includes(message)).map((message) => message.sequence), model_wake: named.length > 0, claim_stands: true })}\n`);
+            if (named.length > 0) {
+              wake = { ...wake, messages: named };
+              break;
+            }
+            heldWakes[seat.name] = (heldWakes[seat.name] ?? 0) + 1;
+            if (raw.wake_id) await exec(seat, ["sharednet", "ack", raw.wake_id, "--json"]);
+            continue;
+          }
           const delivered = wake.messages.map(message => message.sequence);
           const rested = restUntil !== null && raw.fired.some(label => label.startsWith("after "));
           unrouted += raw.messages.length - delivered.length;
@@ -1608,7 +1656,10 @@ export async function runGoal(
           if (raw.wake_id) await exec(seat, ["sharednet", "ack", raw.wake_id, "--json"]);
         }
         if (ended || !wake) return;
-        prompt = [loop === "self" && wake.messages.length === 0 ? restPrompt(wake, unrouted) : wakePrompt(wake, turnPolicy), ...(await wakeContext(seat, wake))].join("\n\n");
+        const opening = heldFrom !== null
+          ? restingWakePrompt({ named: wake.messages, others: heldSaid, from: heldFrom, through: wake.through, word })
+          : loop === "self" && wake.messages.length === 0 ? restPrompt(wake, unrouted) : wakePrompt(wake, turnPolicy);
+        prompt = [opening, ...(await wakeContext(seat, wake)), ...(board ? [board.roster(seat.name)] : [])].join("\n\n");
       }
     };
     const seats = records.map((seat) =>
@@ -1630,6 +1681,7 @@ export async function runGoal(
         ...(messageRouting === "mentions-only" ? { feedbackToClaimant: true } : {}),
         // Every seat that joined has to stand by the claim; a seat that never joined cannot say it.
         ...(saidBy === "all" ? { claimsByAll: records.flatMap((seat) => (seat.member_id ? [seat.member_id] : [])) } : {}),
+        ...(board ? { standing: { board, quiet } } : {}),
       },
       {
         now: dependencies.now,
@@ -1713,6 +1765,8 @@ export async function runGoal(
           // Only a run whose seats loop on their own says so: an ordinary run's record is what it was.
           ...(loop === "self" ? { loop, rest_s: Math.round(restMs / 1000) } : {}),
           ...(saidBy === "all" ? { said_by: saidBy } : {}),
+          // Only a run with --claims standing says so, with how many wakes each seat did not take because its claim stood.
+          ...(board ? { claims, standing: { quiet_s: QUIET_MS / 1000, held_wakes: heldWakes } } : {}),
           mention_gate: input.mentionGate ?? false,
           task_gate: input.taskGate ?? false,
           message_routing: messageRouting,
