@@ -92,7 +92,9 @@ Not yet: resuming seats on a timer.
   row; above that, the reader's own row, what looks wrong and a count. The whole table is rewritten
   every minute to `/run/sharednet/activity.md`, a read-only mount of the record's `live/` in every
   seat's container. It reads nothing of the workspace's contents, so it means the same for any
-  goal. With `--claims standing` it takes whose claim stands from that module.
+  goal. A file is named relative to the workspace under any name the image links to it (asked once
+  of the checks' container), so two seats writing one file through different paths show together.
+  With `--claims standing` it takes whose claim stands from that module.
 
 Not yet: neighbourhood or small-world graphs, summaries in place of posts.
 

@@ -10,7 +10,7 @@ import type { ApiClient } from "./api-client.ts";
 import { addTask, claimTask, projectTasks, taskMessage } from "./board-controls.ts";
 import { DEFAULT_IMAGE, containerName, openingPrompt, parseAgents, runGoal, type DockerRunner } from "./goal-run.ts";
 import { DEFAULT_MODULES, describeModules, isDefaultModules, seatEnvironment, type HarnessModules } from "./modules/index.ts";
-import { RUNNER_VIEW_FILE, RoomLog, RunnerView, filesWritten, type RoomLine } from "./modules/runner-view.ts";
+import { RUNNER_VIEW_FILE, RoomLog, RunnerView, WORKSPACE_ALIASES, filesWritten, type RoomLine } from "./modules/runner-view.ts";
 import { TASK_BOARD_HELP, parseActivityView, parseTaskBoard } from "./modules/state.ts";
 import { parseRoster, seatLabel } from "./modules/team.ts";
 
@@ -101,6 +101,8 @@ describe("the open task board", () => {
 describe("what the runner saw", () => {
   it("reads the files a harness says it wrote, for Codex and Claude Code", () => {
     expect(filesWritten(codexWrite("/workspace/src/a.ts", "/repo/b.ts"))).toEqual(["src/a.ts", "/repo/b.ts"]);
+    // An image may link its own name for the repository to the workspace: a write under either name is the same file.
+    expect(filesWritten(codexWrite("/workspace/src/a.ts", "/repo/src/a.ts", "/repository/c.ts"), ["/workspace", "/repo"])).toEqual(["src/a.ts", "src/a.ts", "/repository/c.ts"]);
     const claude = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Edit", input: { file_path: "/workspace/x.py" } }, { type: "tool_use", name: "Read", input: { file_path: "/workspace/y.py" } }, { type: "text", text: "hi" }] } });
     expect(filesWritten(claude)).toEqual(["x.py"]);
     expect(filesWritten("not json")).toEqual([]);
@@ -195,10 +197,12 @@ describe("goal run with the three options and --claims standing", () => {
       const command = args[0] === "exec" && at !== -1 ? args.slice(at + 1) : [];
       if (args[0] === "stop") for (const go of parked.splice(0)) go();
       if (command[0] === "sharednet" && command[1] === "join") return { code: 0, stdout: JSON.stringify({ member_id: member(name!) }), stderr: "" };
+      // The image links /repo to the workspace; codex-1 writes through that name.
+      if (command.join(" ") === `sh -c ${WORKSPACE_ALIASES}`) return { code: 0, stdout: "/repo\n", stderr: "" };
       if (command.includes("codex")) {
         const turn = next(`turn ${name}`);
         options.onLine?.(JSON.stringify({ type: "thread.started", thread_id: `thread-${name}` }));
-        if (name === "codex-1" && turn === 1) { options.onLine?.(codexWrite("/workspace/src/parser.ts")); said.push(L[2]); await seenThrough(2); }
+        if (name === "codex-1" && turn === 1) { options.onLine?.(codexWrite("/repo/src/parser.ts")); said.push(L[2]); await seenThrough(2); }
         if (name === "codex-2" && turn === 2) { said.push(L[3]); await seenThrough(3); }
         options.onLine?.(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 10 } }));
         return { code: 0, stdout: "", stderr: "" };
