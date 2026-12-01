@@ -12,7 +12,7 @@
  * free seat for an item nobody holds, one seat per item at a time. The whole board is `board.json` and `board.md` in the
  * run's `live/` directory, which every seat mounts read-only; a seat's own `sharednet` reads it there.
  */
-import { projectTasks, type Task } from "../board-controls.ts";
+import { projectTasks, readTaskAct, taskKey, type Task } from "../board-controls.ts";
 import { RUNNER_VIEW_DIR, RunnerView, excerpt, filesWritten, list, minutes, type RoomLine } from "./runner-view.ts";
 
 export const BOARD_JSON = `${RUNNER_VIEW_DIR}/board.json`;
@@ -44,10 +44,10 @@ export class BoardView extends RunnerView {
   private readonly current = new Map<string, string>();
   /** Each seat's writes that no item of its own covered, the last STALL_MS of them: a claim or join soon after takes them in. */
   private readonly loose = new Map<string, Array<{ at: number; path: string }>>();
-  private readonly seen = new Map<string, Map<number, string>>();
+  /** What each seat's last digest showed of every item: what its next one says has changed. */
+  private readonly seen = new Map<string, Map<number, BoardItem>>();
   private readonly offered = new Map<string, { seat: string | null; at: number; asked: Set<string> }>();
   private projected: { acts: number; tasks: Task[] } = { acts: -1, tasks: [] };
-  private readonly mineCache = new Map<string, { acts: number; current: string | undefined; tasks: Task[] }>();
 
   override harness(seat: string, line: string): void {
     super.harness(seat, line);
@@ -64,8 +64,8 @@ export class BoardView extends RunnerView {
 
   override room(line: RoomLine): void {
     super.room(line);
-    const act = taskAct(line.content), seat = this.seatOf(line.sender?.name, line.sender?.member_id ?? line.sender_instance_id);
-    const task = act && this.tasks().find((t) => t.key === keyOf(act.title));
+    const act = readTaskAct(line.content), seat = this.seatOf(line.sender?.name, line.sender?.member_id ?? line.sender_instance_id);
+    const task = act && this.tasks().find((t) => t.key === taskKey(act.title));
     if (!act || !seat || !task) return;
     const item = this.itemOf(task.key), now = this.options.now();
     const took = (act.op === "claim" && this.holder(task) === seat) || (act.op === "join" && this.helpers(task).includes(seat));
@@ -225,20 +225,18 @@ export class BoardView extends RunnerView {
 
   /** What changed for each item since the reader's last digest, one line each. */
   private changes(you: string, items: readonly BoardItem[]): string[] {
-    const before = this.seen.get(you), after = new Map(items.map((item) => [item.id, `${item.status}|${item.holder}|${item.helpers.join(",")}`]));
-    this.seen.set(you, after);
+    const before = this.seen.get(you);
+    this.seen.set(you, new Map(items.map((item) => [item.id, item])));
     if (!before) return [];
     return items.flatMap((item) => {
-      const was = before.get(item.id);
-      if (was === after.get(item.id)) return [];
-      const [status, holder] = [item.status, item.holder ?? "nobody"];
-      if (was === undefined) return [`T${item.id} new: ${JSON.stringify(item.title)}, ${status === "open" ? "nobody holds it" : `held by ${holder}`}`];
-      const [wasStatus, wasHolder] = was.split("|");
-      if (status === "done") return [`T${item.id} done by ${holder}`];
-      if (status === "open") return [`T${item.id} nobody holds it now`];
-      if (status === "stalled" && wasStatus !== "stalled") return [`T${item.id} stalled (${holder})`];
-      if (status === "held" && wasStatus === "stalled") return [`T${item.id} moving again (${holder})`];
-      if (wasHolder !== item.holder) return [`T${item.id} now held by ${holder}`];
+      const was = before.get(item.id), holder = item.holder ?? "nobody";
+      if (!was) return [`T${item.id} new: ${JSON.stringify(item.title)}, ${item.status === "open" ? "nobody holds it" : `held by ${holder}`}`];
+      if (was.status === item.status && was.holder === item.holder && was.helpers.join() === item.helpers.join()) return [];
+      if (item.status === "done") return [`T${item.id} done by ${holder}`];
+      if (item.status === "open") return [`T${item.id} nobody holds it now`];
+      if (item.status === "stalled" && was.status !== "stalled") return [`T${item.id} stalled (${holder})`];
+      if (item.status === "held" && was.status === "stalled") return [`T${item.id} moving again (${holder})`];
+      if (was.holder !== item.holder) return [`T${item.id} now held by ${holder}`];
       return [`T${item.id} helpers now ${item.helpers.join(", ") || "none"}`];
     });
   }
@@ -252,11 +250,8 @@ export class BoardView extends RunnerView {
 
   /** The claimed items a seat holds or helps, the one it acted on last first: its writes go there. */
   private mine(seat: string): Task[] {
-    const acts = this.taskActs.length, current = this.current.get(seat), cached = this.mineCache.get(seat);
-    if (cached && cached.acts === acts && cached.current === current) return cached.tasks;
-    const tasks = this.tasks().filter((task) => task.status === "claimed" && this.members(task).includes(seat)).sort((a, b) => Number(b.key === current) - Number(a.key === current));
-    this.mineCache.set(seat, { acts, current, tasks });
-    return tasks;
+    const current = this.current.get(seat);
+    return this.tasks().filter((task) => task.status === "claimed" && this.members(task).includes(seat)).sort((a, b) => Number(b.key === current) - Number(a.key === current));
   }
 
   private members(task: Task): string[] {
@@ -277,17 +272,6 @@ export class BoardView extends RunnerView {
   }
 }
 
-function taskAct(content: string): { op: string; title: string } | null {
-  if (!content.startsWith("[sharednet-task:v1] ")) return null;
-  try {
-    const act = JSON.parse(content.slice(content.indexOf("{"))) as { op?: unknown; title?: unknown };
-    return typeof act.op === "string" && typeof act.title === "string" ? { op: act.op, title: act.title } : null;
-  } catch {
-    return null;
-  }
-}
-
-const keyOf = (title: string) => title.toLowerCase().replace(/\s/gu, "");
 /** Whether a text names a path as a whole: `src/a.ts` in "see src/a.ts:12", not in "src/a.tsx" or "lib/src/a.ts" read as another file. */
 const namesPath = (content: string, path: string) => {
   for (let at = content.indexOf(path); at !== -1; at = content.indexOf(path, at + 1)) {
