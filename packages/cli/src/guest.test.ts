@@ -972,7 +972,7 @@ describe("sharednet say and wait", () => {
     await boardAt(300, { helpers: ["claude-code", "codex-9"], others: [{ path: "src/parser.ts", seat: "codex-4", at: 250 }] });
     const listed = await run(["task", "list", "--json"], space, [page([theirs, joined])], env);
     expect(JSON.parse(listed.stdout).board_news).toEqual(["codex-4 wrote src/parser.ts, a file of your T1", "codex-9 joined your T1"]);
-    expect(JSON.parse(listed.stdout).board[0]).toMatchObject({ id: 1, files: ["src/parser.ts"] });
+    expect(JSON.parse(listed.stdout)).toMatchObject({ board: [{ id: 1, files: ["src/parser.ts"] }], done: 0 });   // unfinished items only
   });
 
   it("replays task history across pages and allows only the owner to finish", async () => {

@@ -93,8 +93,7 @@ Not yet: resuming seats on a timer.
   progress line; every seat is working (in a turn, holding or helping an item, or writing without one) or free. A
   wake starts with the board: counts, the reader's items and who else writes their files, what
   changed since its last wake, items nobody holds, stalled items, free seats, writes no item covers,
-  and the posts it was not handed, counted by item (up to 16 seats, every item held too). The runner
-  names a free seat for an item nobody holds, one at a time. The board is `board.json` and
+  and the posts it was not handed, counted by item (up to 16 seats, every item held too). The board is `board.json` and
   `board.md` in the mounted `live/` directory; a seat's own `sharednet` reads it to name items by
   number, to say on a claim who else is on the files it names or on the same thing (a word few titles on
   the board share; never to refuse it), and to end its

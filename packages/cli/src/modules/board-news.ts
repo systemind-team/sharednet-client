@@ -54,8 +54,8 @@ export function overlapping(board: BoardState, title: string, me: string | null)
 export interface BoardSeen { at: number; items: Record<string, { status: string; members: string[] }> }
 
 /**
- * What changed since the seat last looked: the files it wrote that are another item's (said first: that is when it can still
- * step aside or join), outside writes to its own items' files, who joined them, stalls.
+ * What changed since the seat last looked: the files it wrote that are another item's, with who is on that item (said first:
+ * that is when it can still step aside or join), outside writes to its own items' files, who joined them, stalls.
  */
 export function boardNews(board: BoardState, me: string, seen: BoardSeen | null): { news: string[]; seen: BoardSeen } {
   const mine = board.items.filter((item) => item.holder === me || item.helpers.includes(me));
@@ -64,7 +64,8 @@ export function boardNews(board: BoardState, me: string, seen: BoardSeen | null)
   if (!seen) return { news: [], seen: next };
   const theirs = board.items.filter((item) => !mine.includes(item) && item.status !== "done").flatMap((item) => {
     const wrote = [...new Set(item.others.filter((write) => write.seat === me && write.at > seen.at).map((write) => write.path))];
-    return wrote.length ? [`you wrote ${wrote.join(", ")}, ${wrote.length === 1 ? "a file" : "files"} of T${item.id} ${JSON.stringify(item.title)} (${item.holder ?? "nobody"} holds it): \`sharednet task join ${item.id}\` works on it with them`] : [];
+    const with_ = item.helpers.length ? `, ${item.helpers.length} helping` : "";
+    return wrote.length ? [`you wrote ${wrote.join(", ")}, ${wrote.length === 1 ? "a file" : "files"} of T${item.id} ${JSON.stringify(item.title)} (${item.holder ?? "nobody"} holds it${with_})`] : [];
   });
   const news = theirs.concat(mine.flatMap((item) => {
     const before = seen.items[String(item.id)], lines: string[] = [];
