@@ -1712,7 +1712,7 @@ export async function runGoal(
       log(`goal: the probe stopped (${error instanceof Error ? error.message : "error"})\n`);
     });
     // --activity-view=runner: the whole table, rewritten every minute while the Goal runs, for any seat to read.
-    // --activity-view=board: the board as data and as text every few seconds, and a free seat named for each item nobody holds.
+    // --activity-view=board: the board as data and as text every few seconds.
     const tableLoop = async () => {
       let written = "";
       while (view && live && !ended) {
@@ -1726,10 +1726,6 @@ export async function runGoal(
               await writeFile(join(live, `${name}.tmp`), text);
               await rename(join(live, `${name}.tmp`), join(live, name));
             }
-          }
-          for (const offer of ended ? [] : boardView.offers()) {
-            await client.request("POST", `/rooms/${encodeURIComponent(input.roomId)}/owner-messages`, apiKey, { content: `@${offer.seat} T${offer.id} ${JSON.stringify(offer.title)} is on the board and nobody holds it; you are free. \`sharednet task claim ${offer.id}\` takes it.`, as: "runner" })
-              .catch((error: unknown) => { boardView.withdraw(offer); log(`goal: an offer was not posted (${error instanceof CliError ? error.code : "error"})\n`); });
           }
         } else await writeFile(join(live, "activity.md"), view.table());
         const every = boardView ? BOARD_VIEW_EVERY_MS : RUNNER_VIEW_EVERY_MS;

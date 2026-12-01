@@ -113,7 +113,7 @@ describe("the board view", () => {
     expect(view.table()).toContain("- codex-2: working on T1");
   });
 
-  it("hands a seat the posts about its items, counts the others by item, and names free seats for items nobody holds", () => {
+  it("hands a seat the posts about its items and counts the others by item", () => {
     const clock = { now: Date.parse(AT) };
     const view = board(4, clock);
     for (const seat of ["codex-1", "codex-2", "codex-3", "codex-4"]) { view.turn(seat, true); view.turn(seat, false); }
@@ -131,27 +131,6 @@ describe("the board view", () => {
     expect(view.concerns("codex-1", post("codex-3", "anything at all"))).toBe(true);
     expect(view.digest("codex-4", [post("codex-3", "T1 is red"), post("codex-1", "@all lexer next"), post("codex-2", "T2: done soon")]))
       .toContain("Posts not handed to you: 3 (T1: 1, no item: 1, T2: 1); `sharednet read` shows them.\n- codex-1 to all: \"@all lexer next\"");
-    // An item nobody holds: the longest-free seat out of a turn is named once; after its turn, the next one.
-    view.room(act("codex-3", "add", "Docs"));
-    clock.now += MIN;
-    expect(view.offers()).toEqual([{ seat: "codex-4", id: 3, title: "Docs" }]);
-    expect(view.offers()).toEqual([]);
-    view.turn("codex-4", true); view.turn("codex-4", false);
-    expect(view.offers()).toEqual([]);   // codex-3 helps T1: nobody else is free
-    view.room(act("codex-3", "release", "Parser"));
-    expect(view.offers()).toEqual([{ seat: "codex-3", id: 3, title: "Docs" }]);
-    view.room(act("codex-3", "claim", "Docs"));
-    expect(view.offers()).toEqual([]);
-    // An offer that could not be posted is taken back; one whose seat never ends a turn lapses after 10 minutes.
-    view.room(act("codex-3", "release", "Docs"));
-    const [offer] = view.offers();
-    expect(offer).toEqual({ seat: "codex-4", id: 3, title: "Docs" });
-    view.withdraw(offer!);
-    expect(view.offers()).toEqual([{ seat: "codex-4", id: 3, title: "Docs" }]);
-    view.room(act("codex-2", "done", "Lexer"));
-    expect(view.offers()).toEqual([]);
-    clock.now += 10 * MIN;
-    expect(view.offers()).toEqual([{ seat: "codex-2", id: 3, title: "Docs" }]);
   });
 });
 
@@ -183,7 +162,7 @@ describe("the seat's side", () => {
     expect(boardNews(later, "codex-1", first.seen).news).toEqual(["codex-2 wrote src/parser.ts, a file of your T1", "codex-3 joined your T1", "your T1 is stalled: nothing written, run or noted for 15 min"]);
     // The writer hears it too, first: the file it wrote is another item's.
     const codex2 = boardNews(state, "codex-2", null);
-    expect(boardNews(later, "codex-2", codex2.seen).news).toEqual(["you wrote src/parser.ts, a file of T1 \"Fix the parser in src/parser.ts\" (codex-1 holds it): `sharednet task join 1` works on it with them"]);
+    expect(boardNews(later, "codex-2", codex2.seen).news).toEqual(["you wrote src/parser.ts, a file of T1 \"Fix the parser in src/parser.ts\" (codex-1 holds it, 1 helping)"]);
   });
 });
 

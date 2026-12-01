@@ -8,9 +8,9 @@
  *
  * A wake starts with the board: the counts, the reader's items and who else writes their files, what changed since its
  * last wake, items nobody holds, stalled items, free seats, writes no item covers, and the posts it was not handed,
- * counted by item. `concerns` is what `--message-routing board` hands a seat: posts about its items. `offers` names a
- * free seat for an item nobody holds, one seat per item at a time. The whole board is `board.json` and `board.md` in the
- * run's `live/` directory, which every seat mounts read-only; a seat's own `sharednet` reads it there.
+ * counted by item. `concerns` is what `--message-routing board` hands a seat: posts about its items. The whole board is
+ * `board.json` and `board.md` in the run's `live/` directory, which every seat mounts read-only; a seat's own `sharednet`
+ * reads it there.
  */
 import { projectTasks, readTaskAct, taskKey, type Task } from "../board-controls.ts";
 import { RUNNER_VIEW_DIR, RunnerView, excerpt, filesWritten, list, minutes, type RoomLine } from "./runner-view.ts";
@@ -21,9 +21,7 @@ export const BOARD_VIEW_HELP = `Each time you are woken, the message starts with
 
 /** An item that has not moved for this long is stalled; a seat that wrote without an item this recently is working. */
 const STALL_MS = 15 * 60_000;
-/** An offer to a seat whose turn never ends (its loop has stopped) lapses after this long. */
-const OFFER_MS = 10 * 60_000;
-/** How often the runner writes the board out and names free seats for items nobody holds. */
+/** How often the runner writes the board out. */
 export const BOARD_VIEW_EVERY_MS = 5_000;
 /** Writes to an item's files by seats outside it are shown for this long. */
 const RECENT_MS = 10 * 60_000;
@@ -46,7 +44,6 @@ export class BoardView extends RunnerView {
   private readonly loose = new Map<string, Array<{ at: number; path: string }>>();
   /** What each seat's last digest showed of every item: what its next one says has changed. */
   private readonly seen = new Map<string, Map<number, BoardItem>>();
-  private readonly offered = new Map<string, { seat: string | null; at: number; asked: Set<string> }>();
   private projected: { acts: number; tasks: Task[] } = { acts: -1, tasks: [] };
 
   override harness(seat: string, line: string): void {
@@ -77,15 +74,6 @@ export class BoardView extends RunnerView {
       for (const write of this.loose.get(seat) ?? []) if (now - write.at < RECENT_MS && !item.files.has(write.path)) item.files.set(write.path, { at: write.at, seat });
       this.loose.delete(seat);
     }
-    if (task.status !== "open") this.offered.delete(task.key);
-    // An item given back is not offered to the seat that gave it back.
-    else if (act.op === "release") this.offered.set(task.key, { seat: null, at: now, asked: new Set([seat]) });
-  }
-
-  override turn(seat: string, running: boolean): void {
-    super.turn(seat, running);
-    // An offer lasts one turn of the seat it named; after that the next free seat may be named.
-    if (!running) for (const offer of this.offered.values()) if (offer.seat === seat) offer.seat = null;
   }
 
   /** Working (1) or free (0): in a turn, holding or helping an item, or wrote in the workspace without one lately. */
@@ -104,31 +92,6 @@ export class BoardView extends RunnerView {
     const from = this.seatOf(post.sender?.name, post.sender?.member_id);
     const ids = numbersIn(post.content);
     return this.mine(seat).some((task) => this.about(this.itemOf(task.key), ids, post.content) || (from !== null && from !== seat && this.members(task).includes(from)));
-  }
-
-  /**
-   * Free seats out of a turn to name for items nobody holds: one seat per item at a time, longest free first, never twice. An offer
-   * lasts until the seat's next turn ends, or OFFER_MS if it never comes; `withdraw` takes back one that could not be posted.
-   */
-  offers(): Array<{ seat: string; id: number; title: string }> {
-    const now = this.options.now();
-    for (const offer of this.offered.values()) if (offer.seat !== null && now - offer.at >= OFFER_MS) offer.seat = null;
-    const pending = new Set([...this.offered.values()].map((offer) => offer.seat));
-    const free = this.seats.map((seat) => seat.name)
-      .filter((name) => !pending.has(name) && !this.working(name) && this.state.get(name)!.turnSince === null && this.state.get(name)!.firstTurn !== null)
-      .sort((a, b) => (this.quietFor(b) ?? 0) - (this.quietFor(a) ?? 0));
-    return this.tasks().filter((task) => task.status === "open").flatMap((task) => {
-      const offer = this.offered.get(task.key) ?? { seat: null, at: now, asked: new Set<string>() };
-      const seat = offer.seat === null ? free.find((name) => !offer.asked.has(name)) : undefined;
-      if (!seat) return [];
-      free.splice(free.indexOf(seat), 1);
-      Object.assign(offer, { seat, at: now }); offer.asked.add(seat); this.offered.set(task.key, offer);
-      return [{ seat, id: this.itemOf(task.key).id, title: task.title }];
-    });
-  }
-
-  withdraw(offer: { seat: string; id: number }): void {
-    for (const pending of this.offered.values()) if (pending.seat === offer.seat) { pending.seat = null; pending.asked.delete(offer.seat); }
   }
 
   override digest(you: string, unshown: readonly Post[] = []): string {

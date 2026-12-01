@@ -1257,7 +1257,9 @@ async function task(args: string[], dependencies: GuestDependencies): Promise<un
       const tasks = projectTasks(await list());
       await noteTasks(paths, tasks, state.member_id);
       await noteTasksSeen(paths, latestForeignTaskSequence(history, state.member_id));
-      return { room_id: state.room_id, member_id: state.member_id, tasks, ...(board ? { board: board.items.map(({ others: _others, ...item }) => ({ ...item, files: item.files.slice(0, 5).map((file) => file.path) })) } : {}) };
+      // Under the board view the list is the board's unfinished items, with how many are done: the whole board is in board.md.
+      if (board) return { room_id: state.room_id, member_id: state.member_id, board: board.items.filter((item) => item.status !== "done").map(({ others: _others, ...item }) => ({ ...item, files: item.files.slice(0, 5).map((file) => file.path) })), done: board.items.filter((item) => item.status === "done").length };
+      return { room_id: state.room_id, member_id: state.member_id, tasks };
     }
     // Validate the title before any network side effect.
     const content = taskMessage(action as TaskAct, title!, text);
