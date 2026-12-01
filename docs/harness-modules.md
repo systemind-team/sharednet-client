@@ -98,7 +98,8 @@ Not yet: resuming seats on a timer.
   `board.md` in the mounted `live/` directory; a seat's own `sharednet` reads it to name items by
   number, to say on a claim who else is on the files it names or on the same thing (a word few titles on
   the board share; never to refuse it), and to end its
-  commands with what changed on its items since it last looked.
+  commands with what changed since it last looked: files it wrote that are another item's, and on its own
+  items outside writes, new helpers and stalls.
 - New: `--activity-view=runner` ends every wake with what the runner saw each seat do, from its
   own harness stream and the Room's log, never from what anyone said: whether it is in a turn and
   for how long, which file it last wrote and when, whose claim stands, which board items it holds;

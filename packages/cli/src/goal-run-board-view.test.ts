@@ -181,7 +181,9 @@ describe("the seat's side", () => {
     expect(first.news).toEqual([]);
     const later: BoardState = { ...state, at: 2_000, items: [{ ...state.items[0]!, status: "stalled", helpers: ["codex-3"], others: [{ path: "src/parser.ts", seat: "codex-2", at: 1_500 }] }, state.items[1]!] };
     expect(boardNews(later, "codex-1", first.seen).news).toEqual(["codex-2 wrote src/parser.ts, a file of your T1", "codex-3 joined your T1", "your T1 is stalled: nothing written, run or noted for 15 min"]);
-    expect(boardNews(later, "codex-2", first.seen).news).toEqual([]);
+    // The writer hears it too, first: the file it wrote is another item's.
+    const codex2 = boardNews(state, "codex-2", null);
+    expect(boardNews(later, "codex-2", codex2.seen).news).toEqual(["you wrote src/parser.ts, a file of T1 \"Fix the parser in src/parser.ts\" (codex-1 holds it): `sharednet task join 1` works on it with them"]);
   });
 });
 

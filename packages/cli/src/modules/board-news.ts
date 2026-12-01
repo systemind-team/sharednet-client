@@ -53,18 +53,25 @@ export function overlapping(board: BoardState, title: string, me: string | null)
 /** What the seat last saw of its items: who was on them, whether stalled, and how far their writes went. */
 export interface BoardSeen { at: number; items: Record<string, { status: string; members: string[] }> }
 
-/** What changed on the seat's items since it last looked: outside writes to their files, who joined or left, stalls. */
+/**
+ * What changed since the seat last looked: the files it wrote that are another item's (said first: that is when it can still
+ * step aside or join), outside writes to its own items' files, who joined them, stalls.
+ */
 export function boardNews(board: BoardState, me: string, seen: BoardSeen | null): { news: string[]; seen: BoardSeen } {
   const mine = board.items.filter((item) => item.holder === me || item.helpers.includes(me));
   const members = (item: BoardItem) => [item.holder, ...item.helpers].filter((name): name is string => name !== null);
   const next: BoardSeen = { at: board.at, items: Object.fromEntries(mine.map((item) => [String(item.id), { status: item.status, members: members(item) }])) };
   if (!seen) return { news: [], seen: next };
-  const news = mine.flatMap((item) => {
+  const theirs = board.items.filter((item) => !mine.includes(item) && item.status !== "done").flatMap((item) => {
+    const wrote = [...new Set(item.others.filter((write) => write.seat === me && write.at > seen.at).map((write) => write.path))];
+    return wrote.length ? [`you wrote ${wrote.join(", ")}, ${wrote.length === 1 ? "a file" : "files"} of T${item.id} ${JSON.stringify(item.title)} (${item.holder ?? "nobody"} holds it): \`sharednet task join ${item.id}\` works on it with them`] : [];
+  });
+  const news = theirs.concat(mine.flatMap((item) => {
     const before = seen.items[String(item.id)], lines: string[] = [];
     for (const write of item.others) if (write.at > seen.at) lines.push(`${write.seat} wrote ${write.path}, a file of your T${item.id}`);
     for (const name of members(item)) if (before && name !== me && !before.members.includes(name)) lines.push(`${name} joined your T${item.id}`);
     if (item.status === "stalled" && before?.status !== "stalled") lines.push(`your T${item.id} is stalled: nothing written, run or noted for 15 min`);
     return lines;
-  });
+  }));
   return { news: news.slice(0, NEWS_AT_MOST), seen: next };
 }
