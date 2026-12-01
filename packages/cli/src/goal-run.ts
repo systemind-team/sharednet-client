@@ -3,7 +3,7 @@ import { controlPaths, isTaskMessage, type Task } from "./board-controls.ts";
 import { DEFAULT_MODULES, describeModules, seatEnvironment, type HarnessModules } from "./modules/index.ts";
 import { PROBE_HELP, probeMessage } from "./modules/information.ts";
 import { SBAR_HELP, renderRequests, requestsFor } from "./modules/protocol.ts";
-import { RUNNER_VIEW_DIR, RUNNER_VIEW_EVERY_MS, RUNNER_VIEW_HELP, RoomLog, RunnerView } from "./modules/runner-view.ts";
+import { RUNNER_VIEW_DIR, RUNNER_VIEW_EVERY_MS, RUNNER_VIEW_HELP, RoomLog, RunnerView, WORKSPACE_ALIASES } from "./modules/runner-view.ts";
 import { ACTIVITY_HELP, TASK_BOARD_HELP, TASK_JUDGE_HELP, renderActivity } from "./modules/state.ts";
 import { ClaimBoard, QUIET_MS, restingNote, standingRule, type Claims } from "./modules/standing.ts";
 import { seatLabel } from "./modules/team.ts";
@@ -1527,7 +1527,9 @@ export async function runGoal(
       return trigger?.kind === "said" ? [trigger] : [];
     });
     const isClaim = (content: string) => saidTriggers.some((trigger) => saidIn(content, trigger));
-    const view = live ? new RunnerView(records, { now: () => dependencies.now().getTime(), isClaim, ...(board ? { stands: (name: string) => board.stands(name) } : {}), roster: modules.roster ?? "names" }) : null;
+    // Asked once, of the checks' container (the seats' image): the other names the workspace goes by.
+    const aliases = live ? (await exec(null, ["sh", "-c", WORKSPACE_ALIASES])).stdout.split("\n").filter((name) => name.startsWith("/")) : [];
+    const view = live ? new RunnerView(records, { now: () => dependencies.now().getTime(), isClaim, ...(board ? { stands: (name: string) => board.stands(name) } : {}), roster: modules.roster ?? "names", workspaces: [CONTAINER_WORKSPACE, ...aliases] }) : null;
     const roomLog = view ? new RoomLog(join(input.out, "room.ndjson")) : null;
     let following = Promise.resolve();
     /** Hands the view what the watcher has added to the Room's log since, one reader at a time. */

@@ -35,8 +35,17 @@ const WRITE_TOOLS = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
 export interface ViewSeat { name: string; member_id?: string | null; model?: string | null }
 export interface RoomLine { sequence: number; content: string; created_at?: string; sender_instance_id?: string; sender?: { member_id?: string; name?: string | null } }
 
-/** The files one line of a harness stream says were written: Codex's `file_change`, Claude Code's file-writing tools. */
-export function filesWritten(line: string, workspace = "/workspace"): string[] {
+/**
+ * Prints every link at the top two levels of a container's tree that leads to the workspace. An image may give the
+ * workspace a name of its own (a repository's usual path linked to it), and a harness reports writes under either.
+ */
+export const WORKSPACE_ALIASES = `for p in /* /*/*; do [ -L "$p" ] && [ "$(readlink -f "$p")" = /workspace ] && echo "$p"; done; true`;
+
+/**
+ * The files one line of a harness stream says were written: Codex's `file_change`, Claude Code's file-writing tools.
+ * A path under the workspace, by any of its names, is given relative to it, so one file is one file whoever wrote it.
+ */
+export function filesWritten(line: string, workspaces: readonly string[] = ["/workspace"]): string[] {
   let event: { type?: string; item?: { type?: string; changes?: Array<{ path?: unknown }> }; message?: { content?: Array<{ type?: string; name?: string; input?: Record<string, unknown> }> } };
   try { event = JSON.parse(line); } catch { return []; }
   const paths: unknown[] = [];
@@ -44,8 +53,11 @@ export function filesWritten(line: string, workspace = "/workspace"): string[] {
   if (event?.type === "assistant") {
     for (const part of event.message?.content ?? []) if (part?.type === "tool_use" && WRITE_TOOLS.has(part.name ?? "")) paths.push(part.input?.file_path ?? part.input?.notebook_path);
   }
-  const inside = `${workspace}/`;
-  return paths.filter((path): path is string => typeof path === "string" && path !== "").map((path) => (path.startsWith(inside) ? path.slice(inside.length) : path));
+  const relative = (path: string) => {
+    const root = workspaces.find((name) => path.startsWith(`${name}/`));
+    return root ? path.slice(root.length + 1) : path;
+  };
+  return paths.filter((path): path is string => typeof path === "string" && path !== "").map(relative);
 }
 
 /** The Room's log as the watcher appends it (`room.ndjson`): each `read()` returns the lines added since the last. */
@@ -94,7 +106,8 @@ export interface RunnerViewOptions {
   /** Whose claim stands, when another module keeps that (`--claims standing`); left out, the literal rule. */
   stands?: (seat: string) => boolean;
   roster?: Roster;
-  workspace?: string;
+  /** The workspace and every other name the seats' containers give it. */
+  workspaces?: readonly string[];
 }
 
 /** What the runner saw each seat do, kept from the seats' streams and the Room's log. */
@@ -125,7 +138,7 @@ export class RunnerView {
     const state = this.state.get(seat);
     if (!state) return;
     const at = this.options.now();
-    for (const path of filesWritten(line, this.options.workspace)) {
+    for (const path of filesWritten(line, this.options.workspaces)) {
       state.lastWrite = { at, path };
       this.recentWrites.push({ at, seat, path });
     }
