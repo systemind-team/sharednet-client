@@ -937,6 +937,39 @@ describe("sharednet say and wait", () => {
     expect(notMine.stderr).toContain("can give it back");
   });
 
+  it("under the board view names items by number, joins and notes one, tells a claim who is on its files, and ends a command with news", async () => {
+    const space = await joinedSpace();
+    const { taskMessage } = await import("./board-controls.ts");
+    const { writeFile } = await import("node:fs/promises");
+    const by = (sequence: number, member: string, name: string, op: "claim" | "join" | "note", title: string, text?: string) => ({ ...message(sequence, taskMessage(op, title, text)), sender: { member_id: member, kind: "guest", name } });
+    const page = (items: unknown[]) => ({ body: { items, has_more: false, next_cursor: null } });
+    const file = join(space.root, "board.json");
+    const item = (extra: object = {}) => ({ id: 1, title: "Fix src/parser.ts", status: "held", holder: "codex-3", helpers: [], since: 0, moved: 0, files: [{ path: "src/parser.ts", seat: "codex-3", at: 10 }], others: [], note: null, ...extra });
+    const boardAt = (at: number, extra: object = {}) => writeFile(file, JSON.stringify({ at, items: [item(extra)], seats: [{ name: "codex-3", member_id: "i_Other00001", working: true, items: [1] }, { name: "claude-code", member_id: MEMBER_ID, working: false, items: [] }] }));
+    await boardAt(100);
+    const env = { SHAREDNET_TASK_BOARD: "open", SHAREDNET_ACTIVITY_VIEW: "board", SHAREDNET_BOARD_FILE: file };
+    const theirs = by(2, "i_Other00001", "codex-3", "claim", "Fix src/parser.ts");
+    const joined = by(3, MEMBER_ID, "claude-code", "join", "Fix src/parser.ts");
+    const join1 = await run(["task", "join", "1", "--json"], space, [page([theirs]), { body: { message: joined } }, page([theirs, joined])], env);
+    expect(join1.exitCode).toBe(0);
+    expect(JSON.parse(join1.stdout).task).toMatchObject({ title: "Fix src/parser.ts", owner: "i_Other00001", helpers: [MEMBER_ID] });
+    const noted = by(4, MEMBER_ID, "claude-code", "note", "Fix src/parser.ts", "repro in tests/p.ts");
+    const note1 = await run(["task", "note", "T1", "repro in tests/p.ts", "--json"], space, [page([theirs, joined]), { body: { message: noted } }, page([theirs, joined, noted])], env);
+    expect(JSON.parse(note1.stdout).task.note).toEqual({ text: "repro in tests/p.ts", sequence: 4, by: "claude-code" });
+    // A teammate's newer act asks for no second look under the board view; the claim says who is on its files and stands.
+    const mine = by(5, MEMBER_ID, "claude-code", "claim", "Audit src/parser.ts edge cases");
+    const claimed = await run(["task", "claim", "Audit src/parser.ts edge cases", "--json"], space, [page([theirs]), page([theirs]), { body: { message: mine } }, page([theirs, mine])], env);
+    expect(claimed.exitCode).toBe(0);
+    expect(JSON.parse(claimed.stdout)).toMatchObject({ task: { owner: MEMBER_ID }, overlaps: [{ item: "T1", holder: "codex-3", files: ["src/parser.ts"] }] });
+    // Mid-turn news: the seat helps T1, and since it last looked someone outside wrote T1's file and another joined.
+    await boardAt(200, { helpers: ["claude-code"] });
+    await run(["task", "list", "--json"], space, [page([theirs, joined])], env);
+    await boardAt(300, { helpers: ["claude-code", "codex-9"], others: [{ path: "src/parser.ts", seat: "codex-4", at: 250 }] });
+    const listed = await run(["task", "list", "--json"], space, [page([theirs, joined])], env);
+    expect(JSON.parse(listed.stdout).board_news).toEqual(["codex-4 wrote src/parser.ts, a file of your T1", "codex-9 joined your T1"]);
+    expect(JSON.parse(listed.stdout).board[0]).toMatchObject({ id: 1, files: ["src/parser.ts"] });
+  });
+
   it("replays task history across pages and allows only the owner to finish", async () => {
     const space = await joinedSpace();
     const claim = { ...message(2, '[sharednet-task:v1] {"op":"claim","title":"Parser"}'), sender: { member_id: MEMBER_ID, kind: "guest", name: "claude-code" } };

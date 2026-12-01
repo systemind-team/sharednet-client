@@ -57,8 +57,11 @@ and staggered starts of the report have no option yet.
 
 ### Activation
 
-- `--message-routing broadcast|mentions|mentions-only`: whom a post resumes. With
-  `mentions-only`, a post that names nobody resumes nobody.
+- `--message-routing broadcast|mentions|mentions-only|board`: whom a post resumes. With
+  `mentions-only`, a post that names nobody resumes nobody. New: with `board` (and
+  `--activity-view=board`), a post resumes the seats it names and whoever holds or helps an item it
+  names by number (`T12`) or by one of the item's files; `@all` and every other post resume nobody,
+  and the board counts them at the next wake.
 - `--turn-policy cooperative-v1`: every wake ends by asking the seat to finish one bounded piece
   of work, publish it and end its turn, without polling or waiting.
 - New: `--loop self [--rest 2m]`: a seat's next turn also starts when its rest ends, so every
@@ -83,6 +86,18 @@ Not yet: resuming seats on a timer.
   whole: `sharednet read` still shows every post.
 - New: `--activity-view` ends every wake with who is in a turn, who is idle and who holds which
   task, from the runner's own record of turns and from the task acts, not from what anyone said.
+- New: `--activity-view=board` (with `--task-board open`): the board as the runner keeps it, for a
+  team with no lead. Every item carries, from the seats' own tool calls and the task acts, who holds
+  it and who helps, how long it has been held, the files written for it, when it last moved (a write,
+  a command or a note) and whether it is stalled (nothing for 15 minutes), with its people's own
+  progress line; every seat is working (holds or helps an item, or writes without one) or free. A
+  wake starts with the board: counts, the reader's items and who else writes their files, what
+  changed since its last wake, items nobody holds, stalled items, free seats, writes no item covers,
+  and the posts it was not handed, counted by item (up to 16 seats, every item held too). The runner
+  names a free seat for an item nobody holds, one at a time. The board is `board.json` and
+  `board.md` in the mounted `live/` directory; a seat's own `sharednet` reads it to name items by
+  number, to say on a claim who else is on the files it names (never to refuse it), and to end its
+  commands with what changed on its items since it last looked.
 - New: `--activity-view=runner` ends every wake with what the runner saw each seat do, from its
   own harness stream and the Room's log, never from what anyone said: whether it is in a turn and
   for how long, which file it last wrote and when, whose claim stands, which board items it holds;
@@ -109,7 +124,9 @@ Not yet: neighbourhood or small-world graphs, summaries in place of posts.
   claims again with `--distinct "<how yours differs>"`. Closeness is the share of the shorter
   title's content words that the other has too, from 0.6 on.
 - New: `--task-board open`: every seat is told the board is there; `task add "<title>"` lists an
-  item nobody holds and `task release "<title>"` gives one back, besides `claim`, `done` and `list`.
+  item nobody holds and `task release "<title>"` gives one back, besides `claim`, `done` and `list`;
+  `task join "<title>"` works on an item someone holds, and `task note "<title>" "<text>"` says where
+  it stands (its holder and helpers only). A helper's `release` takes only itself off.
   Task acts are state: the mention gate does not hold them back, and they resume nobody. Nothing
   makes a seat use the board (that is `--task-gate`). A client without these acts passes over
   them.
@@ -165,6 +182,7 @@ with `index.ts` holding their defaults, the run record and the environment a sea
 | --- | --- | --- |
 | `state.ts` | `--task-judge`, `--activity-view`, `--task-board` | Board, Delivery |
 | `runner-view.ts` | `--activity-view=runner` | Delivery |
+| `board-view.ts`, `board-news.ts` | `--activity-view=board`, `--message-routing board` | Delivery, Activation |
 | `team.ts` | `--roster` | Team |
 | `topology.ts` | `--topology` | Delivery |
 | `protocol.ts` | `--message-schema` | Board |

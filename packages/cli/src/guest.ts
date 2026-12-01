@@ -9,6 +9,8 @@ import { clearPendingReply, readPendingReply, writePendingReply, type PendingRep
 import { addTask, claimTask, controlEvent, controlPaths, latestForeignTaskSequence, noteRead, noteTasks, noteTasksSeen, pendingMentions, projectTasks, readMark, readThrough, recentTasks, taskMessage, withControlLock, type BoardMessage, type TaskAct } from "./board-controls.ts";
 import { isDirected, sbarMissing, sbarRefusal } from "./modules/protocol.ts";
 import { closestHeldTask, duplicateRefusal } from "./modules/state.ts";
+import { BOARD_JSON } from "./modules/board-view.ts";
+import { boardNews, itemTitle, overlapping, readBoard, seatName, type BoardSeen } from "./modules/board-news.ts";
 import { accountCredentialFrom, withCredentialLock } from "./login.ts";
 import { CliError, localError } from "./errors.ts";
 import { computeLocalInstanceKey } from "./instance-computation.ts";
@@ -1229,11 +1231,14 @@ function taskReviewCount(env: GuestDependencies["env"]): number {
 async function task(args: string[], dependencies: GuestDependencies): Promise<unknown> {
   const parsed = parseGuestArguments(args);
   assertOnlyOptions(parsed, ["as", "distinct"]);
-  const [action, title] = parsed.positionals;
+  const [action, reference, text] = parsed.positionals;
   const distinct = stringOption(parsed, "distinct");
-  if (!(["add", "claim", "release", "done"].includes(action ?? "") && parsed.positionals.length === 2) && !(action === "list" && parsed.positionals.length === 1)) {
-    throw localError("invalid_arguments", 'Usage: sharednet task add "<title>" | claim "<title>" [--distinct "<how yours differs>"] | release "<title>" | done "<title>" | list');
+  if (!(["add", "claim", "release", "done", "join"].includes(action ?? "") && parsed.positionals.length === 2) && !(action === "note" && parsed.positionals.length === 3) && !(action === "list" && parsed.positionals.length === 1)) {
+    throw localError("invalid_arguments", 'Usage: sharednet task add "<title>" | claim "<title>" [--distinct "<how yours differs>"] | release "<title>" | done "<title>" | join "<title>" | note "<title>" "<where it stands>" | list');
   }
+  // --activity-view=board: the runner's board, where an item is also named by its number (12 or T12).
+  const board = dependencies.env.SHAREDNET_ACTIVITY_VIEW === "board" ? await readBoard(dependencies.env.SHAREDNET_BOARD_FILE ?? BOARD_JSON) : null;
+  const title = reference === undefined ? undefined : itemTitle(board, reference);
   const { client, state, credential } = await currentSeat(dependencies, stringOption(parsed, "as"));
   if (credential.room_type === "compiled") throw localError("invalid_room_type", "Title tasks are for plain board Rooms; compiled Rooms use acts.");
   const paths = controlPaths(dependencies.env, state);
@@ -1249,10 +1254,15 @@ async function task(args: string[], dependencies: GuestDependencies): Promise<un
       const tasks = projectTasks(await list());
       await noteTasks(paths, tasks, state.member_id);
       await noteTasksSeen(paths, latestForeignTaskSequence(history, state.member_id));
-      return { room_id: state.room_id, member_id: state.member_id, tasks };
+      return { room_id: state.room_id, member_id: state.member_id, tasks, ...(board ? { board: board.items.map(({ others: _others, ...item }) => ({ ...item, files: item.files.slice(0, 5).map((file) => file.path) })) } : {}) };
     }
     // Validate the title before any network side effect.
-    const content = taskMessage(action as TaskAct, title!);
+    const content = taskMessage(action as TaskAct, title!, text);
+    // Who else is on the files a new item names: said, never refused (the board view).
+    const others = (claimed: object) => {
+      const on = board ? overlapping(board, title!, seatName(board, state.member_id)) : [];
+      return on.length ? { ...claimed, overlaps: on, note: "Others are on these files. `sharednet task join <number>` works on an item with them; your item stands either way." } : claimed;
+    };
     // On an open board (--task-board open) task acts are state, not speech: the mention gate does not hold them back.
     if (dependencies.env.SHAREDNET_TASK_BOARD !== "open") await beforeSay(client, state, credential, dependencies);
     // The state slot (modules/state.ts): a title close to one already on the board is refused, once, unless --distinct.
@@ -1267,13 +1277,14 @@ async function task(args: string[], dependencies: GuestDependencies): Promise<un
       await judge("add_judged_duplicate", true);
       const added = await addTask({ list, post }, title!);
       await controlEvent(paths, { kind: "task_added", task: added });
-      return { room_id: state.room_id, task: added };
+      return others({ room_id: state.room_id, task: added });
     }
     if (action === "claim") {
       // Look before claiming: teammates' newer tasks are shown first, and nothing is claimed until the claim is repeated.
       const latest = latestForeignTaskSequence(await list(), state.member_id);
       const seen = await readMark(paths.taskSeen);
-      if (latest > seen) {
+      // The board view shows the board at every wake and names overlaps on the claim itself: no second look first.
+      if (latest > seen && !board) {
         const recent = recentTasks(projectTasks(history), taskReviewCount(dependencies.env))
           .map(t => ({ title: t.title, owner: t.owner_name ?? t.owner, status: t.status }));
         await controlEvent(paths, { kind: "claim_review", title: title!, latest, shown: recent.length });
@@ -1291,17 +1302,36 @@ async function task(args: string[], dependencies: GuestDependencies): Promise<un
           .map(t => ({ title: t.title, owner: t.owner_name ?? t.owner, status: t.status }));
         await noteTasksSeen(paths, claimed.claim_sequence);
         await controlEvent(paths, { kind: "task_claimed", task: claimed, crossed: crossed.length });
-        return { room_id: state.room_id, task: claimed, ...(crossed.length ? { crossed, note: "These tasks were claimed just before yours, unseen by you. If one is the same work, coordinate with its owner." } : {}) };
+        return others({ room_id: state.room_id, task: claimed, ...(crossed.length ? { crossed, note: "These tasks were claimed just before yours, unseen by you. If one is the same work, coordinate with its owner." } : {}) });
       } catch (error) {
         // Never grant shell access from an unconfirmed claim. `task list` can recover it.
         await controlEvent(paths, { kind: "task_claim_refused", title: title!, code: error instanceof CliError ? error.code : "service_unavailable" });
         throw error;
       }
     }
-    // done, and release (give the task back to the board): only its holder may, and it leaves the holder first.
     const key = title!.toLowerCase().replace(/\s/gu, "");
     const before = projectTasks(await list());
     const owned = before.find(t => t.key === key);
+    // join (work on an item someone holds) and note (say where it stands): state, checked against the replay.
+    if (action === "join" || action === "note") {
+      if (owned?.status !== "claimed") throw localError("task_not_held", `Nobody holds ${JSON.stringify(title)}: claim it instead.`);
+      if (action === "note" && owned.owner !== state.member_id && !owned.helpers?.includes(state.member_id)) throw localError("task_not_yours", "An item's holder and helpers note it: join it first.");
+      const posted = await post(content);
+      const after = projectTasks(await list()).find(t => t.key === key);
+      if (!history.some(m => m.sequence === posted.sequence)) throw localError("task_state_incomplete", "The task act did not replay. Run sharednet task list.");
+      await controlEvent(paths, { kind: `task_${action}`, task: after });
+      return { room_id: state.room_id, task: after };
+    }
+    // done, and release (give the task back to the board): only its holder may, and it leaves the holder first.
+    // A helper releases only itself.
+    const helping = action === "release" && owned?.status === "claimed" && (owned.helpers ?? []).includes(state.member_id);
+    if (helping) {
+      const posted = await post(content);
+      const after = projectTasks(await list()).find(t => t.key === key);
+      if ((after?.helpers ?? []).includes(state.member_id) || !history.some(m => m.sequence === posted.sequence)) throw localError("task_state_incomplete", "Release replay is incomplete. Run sharednet task list.");
+      await controlEvent(paths, { kind: "task_left", task: after });
+      return { room_id: state.room_id, task: after };
+    }
     if (!owned || owned.owner !== state.member_id || owned.status !== "claimed") throw localError("task_not_owned", `Only the owner of an active task can ${action === "done" ? "mark it done" : "give it back"}.`);
     // Fail closed if POST succeeds but the response or subsequent replay is lost.
     // A later task list can restore a task whose completion did not commit.
@@ -4387,11 +4417,34 @@ export function isGuestVerb(value: string | undefined): value is GuestVerb {
   );
 }
 
-export async function runGuestVerb(
-  verb: GuestVerb,
-  args: string[],
-  dependencies: GuestDependencies,
-): Promise<unknown> {
+/** The commands a seat runs mid-turn that end, under the board view, with what changed on its items since it last looked. */
+const NEWS_VERBS: ReadonlySet<string> = new Set(["read", "say", "task", "whoami", "files"]);
+
+export async function runGuestVerb(verb: GuestVerb, args: string[], dependencies: GuestDependencies): Promise<unknown> {
+  const result = await guestVerb(verb, args, dependencies);
+  return dependencies.env.SHAREDNET_ACTIVITY_VIEW === "board" && NEWS_VERBS.has(verb) ? withBoardNews(result, dependencies) : result;
+}
+
+/** News never fails a command: without a board, a seat or a record of what it saw, the result goes out as it was. */
+async function withBoardNews(result: unknown, dependencies: GuestDependencies): Promise<unknown> {
+  if (result === null || typeof result !== "object" || Array.isArray(result)) return result;
+  try {
+    const board = await readBoard(dependencies.env.SHAREDNET_BOARD_FILE ?? BOARD_JSON);
+    const { state } = await currentSeat(dependencies);
+    const me = board ? seatName(board, state.member_id) : null;
+    if (!board || !me) return result;
+    const file = joinPath(controlPaths(dependencies.env, state).root, "board-seen.json");
+    const seen = await readFile(file, "utf8").then((text) => JSON.parse(text) as BoardSeen, () => null);
+    const { news, seen: next } = boardNews(board, me, seen);
+    await mkdir(controlPaths(dependencies.env, state).root, { recursive: true });
+    await writeFile(file, JSON.stringify(next));
+    return news.length ? { ...result, board_news: news } : result;
+  } catch {
+    return result;
+  }
+}
+
+async function guestVerb(verb: GuestVerb, args: string[], dependencies: GuestDependencies): Promise<unknown> {
   if (verb === "wake") return wakeVerb(args, dependencies);
   if (verb === "task") return task(args, dependencies);
   if (verb === "act" || verb === "open" || verb === "deliver") return compiledCommand(verb, args, dependencies);

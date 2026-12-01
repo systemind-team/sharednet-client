@@ -1,0 +1,267 @@
+// @vitest-environment node
+
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import type { ApiClient } from "./api-client.ts";
+import { projectTasks, taskMessage, type BoardMessage } from "./board-controls.ts";
+import { DEFAULT_IMAGE, containerName, parseAgents, roomRules, routeWake, runGoal, type DockerRunner, type WakeShape } from "./goal-run.ts";
+import { DEFAULT_MODULES, seatEnvironment } from "./modules/index.ts";
+import { BoardView, type BoardState } from "./modules/board-view.ts";
+import { boardNews, itemTitle, overlapping } from "./modules/board-news.ts";
+import { parseActivityView } from "./modules/state.ts";
+import type { RoomLine } from "./modules/runner-view.ts";
+
+/**
+ * `--activity-view=board` (modules/board-view.ts, on `--task-board open`) and `--message-routing board`: the board as
+ * the runner keeps it, the seat's side of it (modules/board-news.ts), and the `join` and `note` acts. Off, nothing
+ * changes: goal-run-unchanged.test.ts and goal-run-runner-view.test.ts still hold.
+ */
+
+const ROOM = "rom_AbCdEfGhIj";
+const AT = "2026-10-05T12:00:00.000Z";
+const MIN = 60_000;
+const cleanup: string[] = [];
+afterEach(async () => {
+  await Promise.all(cleanup.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+});
+async function temporary() {
+  const directory = await mkdtemp(join(tmpdir(), "sharednet-board-view-"));
+  cleanup.push(directory);
+  return directory;
+}
+const member = (name: string) => `i_Seat${name.replace(/[^a-z0-9]/g, "")}`;
+let sequence = 1;
+const say = (name: string, content: string): RoomLine => ({ sequence: ++sequence, content, sender: { member_id: member(name), name }, sender_instance_id: member(name), created_at: AT });
+const act = (name: string, op: "add" | "claim" | "release" | "done" | "join" | "note", title: string, text?: string) => say(name, taskMessage(op, title, text));
+const write = (...paths: string[]) => JSON.stringify({ type: "item.completed", item: { type: "file_change", changes: paths.map((path) => ({ path, kind: "update" })) } });
+const command = (text: string) => JSON.stringify({ type: "item.completed", item: { type: "command_execution", command: text, aggregated_output: "", exit_code: 0 } });
+const team = (n: number) => Array.from({ length: n }, (_, i) => ({ name: `codex-${i + 1}`, member_id: member(`codex-${i + 1}`) }));
+const board = (n: number, clock: { now: number }) => new BoardView(team(n), { now: () => clock.now, isClaim: (text) => /^DONE\b/.test(text), workspaces: ["/workspace", "/repo"] });
+
+describe("join and note", () => {
+  const message = (seq: number, who: string, op: "claim" | "release" | "done" | "join" | "note", title: string, text?: string): BoardMessage => ({ sequence: seq, content: taskMessage(op, title, text), sender: { member_id: who, name: who } });
+  it("let anyone work on an item someone holds, its people say where it stands, and a helper leave by itself", () => {
+    const tasks = projectTasks([
+      message(2, "a", "claim", "Parser"), message(3, "b", "join", "Parser"), message(4, "b", "join", "Parser"), message(5, "a", "join", "Parser"),
+      message(6, "b", "note", "Parser", "repro in tests/p.ts"), message(7, "c", "note", "Parser", "not mine to say"),
+      message(8, "c", "join", "Lexer"),
+    ]);
+    expect(tasks).toEqual([expect.objectContaining({ title: "Parser", owner: "a", helpers: ["b"], helper_names: ["b"], note: { text: "repro in tests/p.ts", sequence: 6, by: "b" } })]);
+    const after = projectTasks([message(2, "a", "claim", "Parser"), message(3, "b", "join", "Parser"), message(4, "b", "release", "Parser")]);
+    expect(after[0]).toMatchObject({ owner: "a", status: "claimed" });
+    expect(after[0]!.helpers).toBeUndefined();
+    // Given back, an item keeps its helpers; the one who claims it next stops being one.
+    const passed = projectTasks([message(2, "a", "claim", "Parser"), message(3, "b", "join", "Parser"), message(4, "a", "release", "Parser"), message(5, "b", "claim", "Parser")]);
+    expect(passed[0]).toMatchObject({ owner: "b", status: "claimed" });
+    expect(passed[0]!.helpers).toBeUndefined();
+    expect(() => taskMessage("note", "Parser", " ")).toThrow(/note/);
+  });
+});
+
+describe("the board view", () => {
+  it("puts a seat's writes on the item it works on, counts its moves, and calls it stalled when nothing moves", () => {
+    const clock = { now: Date.parse(AT) };
+    const view = board(3, clock);
+    view.turn("codex-1", true);
+    view.room(act("codex-1", "claim", "Fix the parser in src/parser.ts"));
+    view.harness("codex-1", write("/repo/src/parser.ts", "/tmp/probe.ts"));
+    expect(view.json().items).toEqual([expect.objectContaining({ id: 1, status: "held", holder: "codex-1", files: [{ path: "src/parser.ts", seat: "codex-1", at: clock.now }] })]);
+    expect(view.working("codex-1")).toBe(true);
+    clock.now += 14 * MIN;
+    view.harness("codex-1", command("npm test"));   // a long build is a move
+    clock.now += 14 * MIN;
+    expect(view.json().items[0]!.status).toBe("held");
+    clock.now += 2 * MIN;
+    expect(view.json().items[0]!.status).toBe("stalled");
+    view.room(act("codex-1", "note", "Fix the parser in src/parser.ts", "bisecting"));
+    expect(view.json().items[0]).toMatchObject({ status: "held", note: { text: "bisecting", by: "codex-1" } });
+    view.room(act("codex-1", "done", "Fix the parser in src/parser.ts"));
+    expect(view.working("codex-1")).toBe(false);
+  });
+
+  it("knows who works without an item and who writes another's files, and digests the board first, with what changed", () => {
+    const clock = { now: Date.parse(AT) };
+    const view = board(4, clock);
+    for (const seat of ["codex-1", "codex-2", "codex-3", "codex-4"]) view.turn(seat, true);
+    view.room(act("codex-1", "claim", "Parser"));
+    view.harness("codex-1", write("/workspace/src/parser.ts"));
+    expect(view.digest("codex-2")).toContain("- T1 \"Parser\": held by codex-1, for 0 min, last moved 0 min ago; files src/parser.ts");
+    view.harness("codex-2", write("/repo/src/parser.ts"));   // no item: working all the same, and on codex-1's file
+    expect(view.working("codex-2")).toBe(true);
+    view.room(act("codex-3", "add", "Lexer"));
+    const digest = view.digest("codex-1");
+    expect(digest.split("\n").slice(0, 3)).toEqual([
+      "The board (from every agent's tool calls and the task acts, not from what anyone said; the whole board is /run/sharednet/board.md):",
+      "Now: 1 items held (0 stalled), 1 nobody holds, 0 done; 2 agents working, 2 free.",
+      "You hold T1 \"Parser\": for 0 min, last moved 0 min ago; files src/parser.ts",
+    ]);
+    expect(digest).toContain("Also writing your files: codex-2 (T1 src/parser.ts, 0 min ago)");
+    expect(digest).toContain("Nobody holds: T2 \"Lexer\" (0 min)");
+    expect(digest).toContain("Writing without an item: codex-2 (src/parser.ts)");
+    view.room(act("codex-4", "claim", "Lexer"));
+    view.room(act("codex-2", "join", "Parser"));
+    expect(view.digest("codex-1")).toContain("Changed since your last turn: T1 helpers now codex-2; T2 now held by codex-4");
+    expect(view.table()).toContain("- codex-2: working on T1");
+  });
+
+  it("hands a seat the posts about its items, counts the others by item, and names free seats for items nobody holds", () => {
+    const clock = { now: Date.parse(AT) };
+    const view = board(4, clock);
+    for (const seat of ["codex-1", "codex-2", "codex-3", "codex-4"]) { view.turn(seat, true); view.turn(seat, false); }
+    view.room(act("codex-1", "claim", "Parser"));
+    view.harness("codex-1", write("/workspace/src/parser.ts"));
+    view.room(act("codex-2", "claim", "Lexer"));
+    const post = (name: string, content: string) => ({ content, sender: { member_id: member(name), name } });
+    expect(view.concerns("codex-1", post("codex-3", "T1 is still red"))).toBe(true);
+    expect(view.concerns("codex-1", post("codex-3", "src/parser.ts:12 breaks"))).toBe(true);
+    expect(view.concerns("codex-1", post("codex-3", "T11 and #1 are other things"))).toBe(false);
+    expect(view.concerns("codex-2", post("codex-3", "T1 is still red"))).toBe(false);
+    view.room(act("codex-3", "join", "Parser"));
+    expect(view.concerns("codex-1", post("codex-3", "anything at all"))).toBe(true);
+    expect(view.digest("codex-4", [post("codex-3", "T1 is red"), post("codex-1", "@all lexer next"), post("codex-2", "T2: done soon")]))
+      .toContain("Posts not handed to you: 3 (T1: 1, no item: 1, T2: 1); `sharednet read` shows them.\n- codex-1 to all: \"@all lexer next\"");
+    // An item nobody holds: the longest-free seat out of a turn is named once; after its turn, the next one.
+    view.room(act("codex-3", "add", "Docs"));
+    clock.now += MIN;
+    expect(view.offers()).toEqual([{ seat: "codex-4", id: 3, title: "Docs" }]);
+    expect(view.offers()).toEqual([]);
+    view.turn("codex-4", true); view.turn("codex-4", false);
+    expect(view.offers()).toEqual([]);   // codex-3 helps T1: nobody else is free
+    view.room(act("codex-3", "release", "Parser"));
+    expect(view.offers()).toEqual([{ seat: "codex-3", id: 3, title: "Docs" }]);
+    view.room(act("codex-3", "claim", "Docs"));
+    expect(view.offers()).toEqual([]);
+  });
+});
+
+describe("the seat's side", () => {
+  const state: BoardState = {
+    at: 1_000,
+    items: [
+      { id: 1, title: "Fix the parser in src/parser.ts", status: "held", holder: "codex-1", helpers: [], since: 0, moved: 900, files: [{ path: "src/parser.ts", seat: "codex-1", at: 900 }, { path: "src/lex/token.ts", seat: "codex-1", at: 800 }], others: [], note: null },
+      { id: 2, title: "Docs", status: "open", holder: null, helpers: [], since: 0, moved: 0, files: [], others: [], note: null },
+    ],
+    seats: [{ name: "codex-1", member_id: "i_A", working: true, items: [1] }, { name: "codex-2", member_id: "i_B", working: false, items: [] }],
+  };
+  it("names items by number, and tells a new title who is on the files it names", () => {
+    expect([itemTitle(state, "2"), itemTitle(state, "T1"), itemTitle(state, "t1"), itemTitle(state, "9"), itemTitle(null, "2")]).toEqual(["Docs", state.items[0]!.title, state.items[0]!.title, "9", "2"]);
+    expect(overlapping(state, "Audit src/lex/ for bugs", "codex-2")).toEqual([{ item: "T1", title: state.items[0]!.title, holder: "codex-1", helpers: [], files: ["src/lex/token.ts"] }]);
+    expect(overlapping(state, "Check parser.ts limits", "codex-2")).toHaveLength(1);
+    expect(overlapping(state, "Audit the lexer", "codex-2")).toEqual([]);
+    expect(overlapping(state, "Audit src/lex/ for bugs", "codex-1")).toEqual([]);
+  });
+
+  it("ends a command with what changed on the seat's items since it last looked", () => {
+    const first = boardNews(state, "codex-1", null);
+    expect(first.news).toEqual([]);
+    const later: BoardState = { ...state, at: 2_000, items: [{ ...state.items[0]!, status: "stalled", helpers: ["codex-3"], others: [{ path: "src/parser.ts", seat: "codex-2", at: 1_500 }] }, state.items[1]!] };
+    expect(boardNews(later, "codex-1", first.seen).news).toEqual(["codex-2 wrote src/parser.ts, a file of your T1", "codex-3 joined your T1", "your T1 is stalled: nothing written, run or noted for 15 min"]);
+    expect(boardNews(later, "codex-2", first.seen).news).toEqual([]);
+  });
+});
+
+describe("--message-routing board", () => {
+  const seats = team(3);
+  const wake: WakeShape = { wake_id: "wk", fired: ["message"], from: 1, through: 5, events: [], messages: [
+    { sequence: 2, content: "@codex-2 look at this", sender: { name: "codex-1" } },
+    { sequence: 3, content: "@all the build is red", sender: { name: "codex-1" } },
+    { sequence: 4, content: "T1 is red again", sender: { name: "codex-3" } },
+    { sequence: 5, content: "nothing for anyone", sender: { name: "codex-3" } },
+  ] };
+  it("hands a seat what names it and what concerns its items; @all and the rest wait on the board", () => {
+    const concerns = (message: WakeShape["messages"][number]) => message.content.includes("T1");
+    expect(routeWake(wake, { name: "codex-2" }, seats, "board", concerns).messages.map((m) => m.sequence)).toEqual([2, 4]);
+    expect(routeWake(wake, { name: "codex-3" }, seats, "board").messages).toEqual([]);
+    expect(routeWake(wake, { name: "codex-3" }, seats, "mentions-only").messages.map((m) => m.sequence)).toEqual([3]);
+    expect(roomRules({ seat: parseAgents(["codex"])[0]!, seats: parseAgents(["codex", "codex"]), messageRouting: "board" })[0]).toContain("by number (T12)");
+    expect(parseActivityView("board")).toBe("board");
+    expect(seatEnvironment({ ...DEFAULT_MODULES, activityView: "board", taskBoard: "open" })).toEqual(["-e", "SHAREDNET_TASK_BOARD=open", "-e", "SHAREDNET_ACTIVITY_VIEW=board"]);
+  });
+});
+
+describe("goal run with the board view and board routing", () => {
+  it("writes the board for every seat, starts a wake with it, and counts what it did not hand over", async () => {
+    const out = await temporary();
+    const workspace = await temporary();
+    const seats = parseAgents(["codex", "codex"]);
+    const lines: RoomLine[] = [];
+    const add = (name: string, content: string) => { const line: RoomLine = { sequence: lines.length + 2, content, sender: { member_id: member(name), name }, sender_instance_id: member(name), created_at: AT }; lines.push(line); return line; };
+    let seen = 1;
+    const seenThrough = async (n: number) => { while (seen < n) await new Promise((resolve) => setTimeout(resolve, 1)); };
+    const parked: Array<() => void> = [];
+    const count = new Map<string, number>();
+    const next = (key: string) => { const n = (count.get(key) ?? 0) + 1; count.set(key, n); return n; };
+    const calls: Array<{ args: readonly string[]; input?: string }> = [];
+    const docker: DockerRunner = async (args, options = {}) => {
+      calls.push({ args, ...(options.input === undefined ? {} : { input: options.input }) });
+      const name = seats.find((seat) => args.includes(containerName(ROOM, seat.name)))?.name ?? null;
+      const at = args.findIndex((arg) => arg.startsWith(containerName(ROOM)));
+      const exec = args[0] === "exec" && at !== -1 ? args.slice(at + 1) : [];
+      if (args[0] === "stop") for (const go of parked.splice(0)) go();
+      if (exec[0] === "sharednet" && exec[1] === "join") return { code: 0, stdout: JSON.stringify({ member_id: member(name!) }), stderr: "" };
+      if (exec.includes("codex")) {
+        const turn = next(`turn ${name}`);
+        options.onLine?.(JSON.stringify({ type: "thread.started", thread_id: `thread-${name}` }));
+        if (name === "codex-1" && turn === 1) {
+          add("codex-1", taskMessage("claim", "Fix the parser"));
+          await seenThrough(lines.length + 1);
+          options.onLine?.(write("/workspace/src/parser.ts"));
+          add("codex-1", "@all parser half done");
+          add("codex-1", "DONE: parser");
+          await seenThrough(lines.length + 1);
+        }
+        if (name === "codex-2" && turn === 2) { add("codex-2", "DONE: lexer"); await seenThrough(lines.length + 1); }
+        options.onLine?.(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 10 } }));
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      if (exec[0] === "sharednet" && exec[1] === "wait") {
+        if (name === "codex-2" && next(`wait ${name}`) === 1) {
+          await seenThrough(4);
+          return { code: 0, stdout: JSON.stringify({ wake_id: "wk_c2", fired: ["after 118s"], from: 1, through: 4, events: [], messages: lines.slice(0, 3) }), stderr: "" };
+        }
+        await new Promise<void>((resolve) => parked.push(resolve));
+        return { code: 137, stdout: "", stderr: "" };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const goal = { message_id: "msg_goal000001", sequence: 1, until: ["said /^DONE\\b/", "after 2h"], started_at: AT, ended_by: null };
+    const client = {
+      async request(method: string, path: string, _token: string, body?: unknown) {
+        if (method === "GET" && path === `/rooms/${ROOM}`) return { room: { id: ROOM, type: "board", state: "open", goal }, memberships: [] };
+        if (method === "GET" && path.startsWith(`/rooms/${ROOM}/wait?`)) {
+          const after = Number(/after=(\d+)/.exec(path)![1]);
+          seen = Math.max(seen, after);
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          return { items: lines.filter((line) => line.sequence > after) };
+        }
+        if (method === "POST" && path === `/rooms/${ROOM}/close`) return { room: { state: "closed", goal: { ...goal, ended_by: { ...(body as object), at: AT } } } };
+        return {};
+      },
+    } as unknown as ApiClient;
+    let tick = Date.parse(AT);
+    await runGoal(client, "sni_owner-seat", "snk_owner", {
+      plan: { image: DEFAULT_IMAGE, agents: seats, workspace, cli: { root: "/opt/cli", entry: "src/main.ts" }, codexAuth: { kind: "api-key" }, claudeAuth: null },
+      roomId: ROOM, inviteToken: "rit_invite", goal: "Find and fix the bugs.", goalSequence: 1, until: goal.until, baseUrl: "http://127.0.0.1:3117", out, checkEveryMs: 60_000, quietChecks: true,
+      loop: "self", restMs: 120_000, messageRouting: "board", mentionGate: true, saidBy: "all", claims: "standing",
+      modules: { ...DEFAULT_MODULES, activityView: "board", taskBoard: "open" },
+    }, { docker, now: () => new Date((tick += 1_000)), sleep: async () => undefined });
+
+    expect(calls.some((call) => call.args.includes("SHAREDNET_ACTIVITY_VIEW=board"))).toBe(true);
+    const turns = calls.filter((call) => call.args.includes(containerName(ROOM, "codex-2")) && call.args.includes("codex")).map((call) => call.input!);
+    expect(turns[0]).toContain("Items have numbers, such as T12");
+    const wake = turns[1]!;
+    expect(wake.startsWith("The board (from every agent's tool calls")).toBe(true);
+    expect(wake).toMatch(/T1 "Fix the parser": held by codex-1, for \d+ min, last moved \d+ min ago; files src\/parser\.ts/);
+    // Neither @all nor codex-1's own DONE concerns an item of codex-2's: counted, not handed over.
+    expect(wake).toContain("Posts not handed to you: 2 (no item: 2)");
+    expect(wake).toContain("- codex-1 to all: \"@all parser half done\"");
+    expect(wake.indexOf("The board")).toBeLessThan(wake.indexOf("Your rest is over."));
+    const written = JSON.parse(await readFile(join(out, "live", "board.json"), "utf8")) as BoardState;
+    expect(written.items).toEqual([expect.objectContaining({ id: 1, title: "Fix the parser", holder: "codex-1", files: [expect.objectContaining({ path: "src/parser.ts" })] })]);
+    expect(await readFile(join(out, "live", "board.md"), "utf8")).toContain("T1 \"Fix the parser\"");
+  });
+});
