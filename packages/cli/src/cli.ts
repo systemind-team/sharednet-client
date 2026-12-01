@@ -18,7 +18,8 @@ import { parseDuration } from "./triggers.ts";
 import { isDefaultModules, type HarnessModules } from "./modules/index.ts";
 import { parseProbe } from "./modules/information.ts";
 import { parseMessageSchema } from "./modules/protocol.ts";
-import { parseTaskJudge } from "./modules/state.ts";
+import { parseActivityView, parseTaskBoard, parseTaskJudge } from "./modules/state.ts";
+import { parseRoster } from "./modules/team.ts";
 import { parseClaims } from "./modules/standing.ts";
 import { parseTopology } from "./modules/topology.ts";
 import { refreshIfNeeded, registerInstance, resolveApiKey, selectSession } from "./session.ts";
@@ -155,6 +156,8 @@ const optionValueNames = new Set([
   "context-window",
   "compact-at",
   "task-judge",
+  "task-board",
+  "roster",
   "topology",
   "message-schema",
   "probe",
@@ -164,7 +167,9 @@ const optionValueNames = new Set([
   "earlier-rooms",
   "room",
 ]);
-const booleanOptionNames = new Set(["new", "private", "quiet-checks", "mention-gate", "task-gate", "isolate", "activity-view"]);
+const booleanOptionNames = new Set(["new", "private", "quiet-checks", "mention-gate", "task-gate", "isolate"]);
+/** Options that stand alone or take a value after `=`: `--activity-view`, `--activity-view=runner`. */
+const optionalValueNames = new Set(["activity-view"]);
 
 /** Room mode is fixed at creation. Omission retains the service default. */
 function roomType(parsed: ParsedArguments): "board" | "compiled" | undefined {
@@ -241,6 +246,12 @@ function parseArguments(args: string[]): ParsedArguments {
     }
     if (options.has(name)) {
       throw localError("duplicate_option", `The --${name} option may be supplied only once.`);
+    }
+    if (optionalValueNames.has(name)) {
+      const value = separator === -1 ? true : argument.slice(separator + 1);
+      if (value === "") throw localError("missing_option_value", `The --${name} option takes a value after "=", or none.`);
+      options.set(name, value);
+      continue;
     }
     if (booleanOptionNames.has(name)) {
       if (separator !== -1) {
@@ -643,7 +654,7 @@ export async function sayNextGoal(client: ApiClient, apiKey: string, runnerToken
 }
 
 async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments, dependencies: ResolvedDependencies): Promise<unknown> {
-  assertOnlyOptions(parsed, ["agent", "until", "workspace", "out", "name", "image", "agent-user", "isolate", "model-api", "check-every", "quiet-checks", "web-search", "turn-limit", "turn-policy", "loop", "rest", "said-by", "claims", "type", "mention-gate", "task-gate", "message-routing", "harness-mode", "reasoning-effort", "context-window", "compact-at", "task-judge", "activity-view", "topology", "message-schema", "probe", "probe-every", "disallow-tools", "resume-from", "earlier-rooms", "room"]);
+  assertOnlyOptions(parsed, ["agent", "until", "workspace", "out", "name", "image", "agent-user", "isolate", "model-api", "check-every", "quiet-checks", "web-search", "turn-limit", "turn-policy", "loop", "rest", "said-by", "claims", "type", "mention-gate", "task-gate", "message-routing", "harness-mode", "reasoning-effort", "context-window", "compact-at", "task-judge", "task-board", "roster", "activity-view", "topology", "message-schema", "probe", "probe-every", "disallow-tools", "resume-from", "earlier-rooms", "room"]);
   const requestedType = roomType(parsed);
   const namedMode = option(parsed, "harness-mode");
   const turnPolicy = option(parsed, "turn-policy") ?? "legacy";
@@ -687,7 +698,9 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   // The module slots (modules/index.ts). Left out, each slot keeps today's behaviour.
   const modules: HarnessModules = {
     taskJudge: parseTaskJudge(option(parsed, "task-judge")),
-    activityView: parsed.options.get("activity-view") === true,
+    activityView: parseActivityView(parsed.options.get("activity-view")),
+    roster: parseRoster(option(parsed, "roster")),
+    taskBoard: parseTaskBoard(option(parsed, "task-board")),
     topology: parseTopology(option(parsed, "topology")),
     messageSchema: parseMessageSchema(option(parsed, "message-schema")),
     probe: parseProbe(option(parsed, "probe"), parsed.options.has("probe-every") ? parseDuration(option(parsed, "probe-every"), "--probe-every") : undefined),
@@ -701,7 +714,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   if (parsed.positionals.length !== 1) {
     throw localError(
       "invalid_arguments",
-      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model] [--agent claude-code[:model]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing]] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing] [--task-judge off|lexical] [--activity-view] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
+      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model] [--agent claude-code[:model]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing]] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
     );
   }
   const agents = parseAgents(parsed.repeated.get("agent") ?? []);

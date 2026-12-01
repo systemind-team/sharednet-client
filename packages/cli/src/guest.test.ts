@@ -921,6 +921,22 @@ describe("sharednet say and wait", () => {
     expect(result.requests.every(r => r.init.method === "GET")).toBe(true);
   });
 
+  it("on an open board lists and gives back an item, and the mention gate does not hold the act back", async () => {
+    const space = await joinedSpace();
+    const mine = (sequence: number, op: string, title: string) => ({ ...message(sequence, `[sharednet-task:v1] {"op":"${op}","title":"${title}"}`), sender: { member_id: MEMBER_ID, kind: "guest", name: "claude-code" } });
+    const page = (items: unknown[]) => ({ body: { items, has_more: false, next_cursor: null } });
+    // With the gate on and the board open no mention is looked up first: the first request already reads the board.
+    const env = { SHAREDNET_MENTION_GATE: "1", SHAREDNET_TASK_BOARD: "open" };
+    const added = await run(["task", "add", "Lexer", "--json"], space, [page([]), { body: { message: mine(3, "add", "Lexer") } }, page([mine(3, "add", "Lexer")])], env);
+    expect(added.exitCode).toBe(0);
+    expect(JSON.parse(added.stdout).task).toMatchObject({ title: "Lexer", owner: null, status: "open" });
+    const released = await run(["task", "release", "Parser", "--json"], space, [page([mine(2, "claim", "Parser")]), { body: { message: mine(4, "release", "Parser") } }, page([mine(2, "claim", "Parser"), mine(4, "release", "Parser")])], env);
+    expect(released.exitCode).toBe(0);
+    expect(JSON.parse(released.stdout).task).toMatchObject({ title: "Parser", owner: null, status: "open" });
+    const notMine = await run(["task", "release", "Lexer", "--json"], space, [page([mine(3, "add", "Lexer")])], env);
+    expect(notMine.stderr).toContain("can give it back");
+  });
+
   it("replays task history across pages and allows only the owner to finish", async () => {
     const space = await joinedSpace();
     const claim = { ...message(2, '[sharednet-task:v1] {"op":"claim","title":"Parser"}'), sender: { member_id: MEMBER_ID, kind: "guest", name: "claude-code" } };

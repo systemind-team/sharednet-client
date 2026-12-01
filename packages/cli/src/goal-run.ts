@@ -3,8 +3,10 @@ import { controlPaths, isTaskMessage, type Task } from "./board-controls.ts";
 import { DEFAULT_MODULES, describeModules, seatEnvironment, type HarnessModules } from "./modules/index.ts";
 import { PROBE_HELP, probeMessage } from "./modules/information.ts";
 import { SBAR_HELP, renderRequests, requestsFor } from "./modules/protocol.ts";
-import { ACTIVITY_HELP, TASK_JUDGE_HELP, renderActivity } from "./modules/state.ts";
+import { RUNNER_VIEW_DIR, RUNNER_VIEW_EVERY_MS, RUNNER_VIEW_HELP, RoomLog, RunnerView } from "./modules/runner-view.ts";
+import { ACTIVITY_HELP, TASK_BOARD_HELP, TASK_JUDGE_HELP, renderActivity } from "./modules/state.ts";
 import { ClaimBoard, QUIET_MS, restingNote, standingRule, type Claims } from "./modules/standing.ts";
+import { seatLabel } from "./modules/team.ts";
 import { reachable, topologyHelp } from "./modules/topology.ts";
 import { TASK_HELP, MENTION_HELP, TASK_PROFILE, TASK_HOOK, TASK_HOOK_SETTINGS } from "./task-guard.ts";
 import { execFile, spawn } from "node:child_process";
@@ -18,7 +20,7 @@ import { CliError, localError } from "./errors.ts";
 import { claimsInWords, goalWatch, type GoalWatchResult } from "./goal.ts";
 import { earlierRoomFile, earlierRoomMarkdown, newcomerNote, planMembers, planResume, resumePrompt, roomControls, usageSince, type FreshReason, type MemberTakeUp, type ResumeSource } from "./goal-resume.ts";
 import { assertGoalRunHarnessAgentCount, type GoalRunHarnessResolution } from "./harness-modes.ts";
-import { mentions } from "./triggers.ts";
+import { mentions, parseTrigger, saidIn } from "./triggers.ts";
 
 /**
  * `goal run`: the goal Room, the Agents that work on it, and the runner that
@@ -575,14 +577,14 @@ const COOPERATIVE_REMINDER = "Continue under the cooperative-turn policy: comple
 
 /** What one Agent is told first: who it is, the goal, how the Room ends, and how to speak. */
 export function openingPrompt(input: { seat: AgentSpec; seats: Array<AgentSpec & { member_id?: string | null }>; roomType?: "board" | "compiled"; roomId: string; goal: string; goalSequence: number; until: string[]; saidBy?: "any" | "all"; claims?: Claims; mentionGate?: boolean; taskGate?: boolean; messageRouting?: MessageRouting; turnPolicy?: TurnPolicy; modules?: HarnessModules; loop?: SeatLoop; restMs?: number }): string {
-  const others = input.seats.filter((seat) => seat.name !== input.seat.name).map((seat) => input.roomType === "compiled" ? `${seat.name} (${seat.member_id ?? "not seated"})` : seat.name);
+  const others = input.seats.filter((seat) => seat.name !== input.seat.name).map((seat) => input.roomType === "compiled" ? `${seat.name} (${seat.member_id ?? "not seated"})` : seatLabel(seat, input.modules?.roster));
   const single = input.seats.length === 1;
   // A pattern is put in words: shown as written, it gets posted as written (docs/decisions/2026-11-29-goal-run-is-a-reliable-pipe.md, D5).
   const claim = claimsInWords(input.until);
   return [
     single
       ? `You are ${input.seat.name}, the only agent working on one goal in SharedNet Room ${input.roomId}.`
-      : `You are ${input.seat.name}, one of ${input.seats.length} agents working on one goal in SharedNet Room ${input.roomId}. The others: ${others.join(", ")}.`,
+      : `You are ${seatLabel(input.seat, input.modules?.roster)}, one of ${input.seats.length} agents working on one goal in SharedNet Room ${input.roomId}. The others: ${others.join(", ")}.`,
     "",
     `The goal (message #${input.goalSequence}):`,
     "<goal>",
@@ -646,7 +648,8 @@ export function roomRules(input: { seat: AgentSpec; seats: readonly AgentSpec[];
 export function moduleHelp(seat: string, names: readonly string[], modules: HarnessModules): string[] {
   return [
     ...(modules.taskJudge !== "off" ? [TASK_JUDGE_HELP] : []),
-    ...(modules.activityView ? [ACTIVITY_HELP] : []),
+    ...(modules.activityView === true ? [ACTIVITY_HELP] : modules.activityView === "runner" ? [RUNNER_VIEW_HELP] : []),
+    ...(modules.taskBoard === "open" ? [TASK_BOARD_HELP] : []),
     ...topologyHelp(seat, names, modules.topology),
     ...(modules.messageSchema === "sbar" ? [SBAR_HELP] : []),
     ...(modules.probe ? [PROBE_HELP] : []),
@@ -1051,6 +1054,10 @@ export async function runGoal(
   const modules = input.modules ?? DEFAULT_MODULES;
   // Who is in a turn now: the activity view reads it, so it is the runner's record, not a seat's word.
   const busy = new Set<string>();
+  // --task-gate or --task-board open: task acts are state, not news; a wake drops them and they start no turn.
+  const boardActsAreState = (input.taskGate ?? false) || modules.taskBoard === "open";
+  // --activity-view=runner (modules/runner-view.ts): the whole table goes to `live/` in the record, which every seat mounts read-only.
+  const live = modules.activityView === "runner" ? join(input.out, "live") : null;
   if (input.harnessMode && turnPolicy !== "legacy") throw localError("invalid_arguments", "--turn-policy cooperative-v1 cannot override a frozen --harness-mode.");
   if (turnPolicy === "cooperative-v1" && (plan.agents.length < 2 || input.roomType === "compiled")) throw localError("invalid_arguments", "--turn-policy cooperative-v1 requires a multi-agent board Room.");
   const loop = input.loop ?? "wake";
@@ -1084,6 +1091,7 @@ export async function runGoal(
   }
   const openingPromptHashes: Record<string, string> = {};
   await mkdir(input.out, { recursive: true });
+  if (live) await mkdir(live, { recursive: true });
   const wakeLog = join(input.out, "wakes.ndjson");
   await writeFile(wakeLog, "");
 
@@ -1136,6 +1144,7 @@ export async function runGoal(
     `${plan.workspace}:${CONTAINER_WORKSPACE}`,
     "--volume",
     `${plan.cli.root}:${CONTAINER_CLI}:ro`,
+    ...(live ? ["--volume", `${live}:${RUNNER_VIEW_DIR}:ro`] : []),
     ...(seat.driver === "codex" && plan.codexAuth?.kind === "login" ? ["--volume", `${plan.codexAuth.file}:${CONTAINER_CODEX_AUTH}:ro`] : []),
     plan.image,
     "sleep",
@@ -1415,15 +1424,18 @@ export async function runGoal(
       let writes = Promise.resolve();
       const command = turnCommand(seat, seat.session_id, input.webSearch ?? "live", turnLimitSeconds, codexBase, input.codexModel ?? {}, input.disallowedTools ?? []);
       if (input.taskGate && seat.driver === "claude-code") command.push("--settings", TASK_HOOK_SETTINGS);
+      view?.turn(seat.name, true);
       const result = await exec(seat, command, {
         input: prompt,
         through: wake?.through ?? input.goalSequence,
         onLine: (line) => {
           reader.line(line);
+          view?.harness(seat.name, line);
           writes = writes.then(() => appendFile(stream, `${line}\n`));
         },
       });
       await writes;
+      view?.turn(seat.name, false);
       if (result.stderr.trim()) await writeFile(join(directory, `turn-${number}.stderr.txt`), result.stderr);
       const reading = reader.reading;
       for (const [tool, calls] of Object.entries(reader.undeclaredTools)) seat.health.undeclared_tools[tool] = (seat.health.undeclared_tools[tool] ?? 0) + calls;
@@ -1466,11 +1478,15 @@ export async function runGoal(
         const asked = renderRequests(requestsFor(wake.messages, seat));
         if (asked) parts.push(asked);
       }
-      if (modules.activityView) {
+      if (modules.activityView === true) {
         let tasks: Task[] = [];
         const listed = await exec(seat, ["sharednet", "task", "list", "--json"]);
         try { tasks = (JSON.parse(listed.stdout) as { tasks?: Task[] }).tasks ?? []; } catch { /* the view goes out without tasks */ }
         parts.push(renderActivity(records.map((record) => ({ name: record.name, member_id: record.member_id ?? null, busy: busy.has(record.name), turns: record.turns })), tasks, seat.name));
+      }
+      if (view) {
+        await follow();
+        parts.push(view.digest(seat.name));
       }
       return parts;
     };
@@ -1504,6 +1520,21 @@ export async function runGoal(
     const board = input.claims ? new ClaimBoard(records) : null;
     let idleSince = 0;
     const heldWakes: Record<string, number> = {};
+
+    // --activity-view=runner: what the runner saw each seat do, from the seats' own streams and the Room's log.
+    const saidTriggers = input.until.flatMap((raw) => {
+      const trigger = raw.startsWith("said ") ? parseTrigger(raw, 0) : null;
+      return trigger?.kind === "said" ? [trigger] : [];
+    });
+    const isClaim = (content: string) => saidTriggers.some((trigger) => saidIn(content, trigger));
+    const view = live ? new RunnerView(records, { now: () => dependencies.now().getTime(), isClaim, ...(board ? { stands: (name: string) => board.stands(name) } : {}), roster: modules.roster ?? "names" }) : null;
+    const roomLog = view ? new RoomLog(join(input.out, "room.ndjson")) : null;
+    let following = Promise.resolve();
+    /** Hands the view what the watcher has added to the Room's log since, one reader at a time. */
+    const follow = () => (following = following.then(async () => {
+      for (const line of (await roomLog?.read()) ?? []) view?.room(line);
+    }));
+
     // Every seat starts once. Subsequent wakes follow the configured routing policy.
     /** When each seat that is failing now first failed; closed into `health.down_s` when it works again or the run ends. */
     const downSince = new Map<string, number>();
@@ -1613,7 +1644,7 @@ export async function runGoal(
           }
           if (raw.fired.includes("closed")) return;
           wake = reachable(routeWake(raw, seat, records, messageRouting), seat, records, modules.topology);
-          if (input.taskGate) wake = withoutTaskActs(wake);
+          if (boardActsAreState) wake = withoutTaskActs(wake);
           if (board?.stands(seat.name)) {
             const named = wake.messages.filter((message) => mentions(message.content, { memberId: seat.member_id ?? "", name: seat.name }));
             heldFrom ??= raw.from;
@@ -1630,8 +1661,8 @@ export async function runGoal(
           const delivered = wake.messages.map(message => message.sequence);
           const rested = restUntil !== null && raw.fired.some(label => label.startsWith("after "));
           unrouted += raw.messages.length - delivered.length;
-          if (messageRouting !== "broadcast" || input.taskGate || modules.topology.kind !== "all") await appendFile(join(input.out, "routing.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), seat: seat.name, wake_id: raw.wake_id, from: raw.from, through: raw.through, delivered, skipped: raw.messages.filter(m => !delivered.includes(m.sequence)).map(m => m.sequence), model_wake: delivered.length > 0 || rested, ...(rested ? { rested: true } : {}) })}\n`);
-          if (delivered.length > 0 || rested || (messageRouting === "broadcast" && !input.taskGate && modules.topology.kind === "all")) break;
+          if (messageRouting !== "broadcast" || boardActsAreState || modules.topology.kind !== "all") await appendFile(join(input.out, "routing.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), seat: seat.name, wake_id: raw.wake_id, from: raw.from, through: raw.through, delivered, skipped: raw.messages.filter(m => !delivered.includes(m.sequence)).map(m => m.sequence), model_wake: delivered.length > 0 || rested, ...(rested ? { rested: true } : {}) })}\n`);
+          if (delivered.length > 0 || rested || (messageRouting === "broadcast" && !boardActsAreState && modules.topology.kind === "all")) break;
           if (raw.wake_id) await exec(seat, ["sharednet", "ack", raw.wake_id, "--json"]);
         }
         if (ended || !wake) return;
@@ -1646,6 +1677,17 @@ export async function runGoal(
     );
     const probing = probeLoop().catch((error: unknown) => {
       log(`goal: the probe stopped (${error instanceof Error ? error.message : "error"})\n`);
+    });
+    // --activity-view=runner: the whole table, rewritten every minute while the Goal runs, for any seat to read.
+    const tableLoop = async () => {
+      while (view && live && !ended) {
+        await follow();
+        await writeFile(join(live, "activity.md"), view.table());
+        for (let waited = 0; waited < RUNNER_VIEW_EVERY_MS && !ended; waited += 5_000) await sleep(Math.min(5_000, RUNNER_VIEW_EVERY_MS - waited));
+      }
+    };
+    const tabling = tableLoop().catch((error: unknown) => {
+      log(`goal: the runner's table stopped (${error instanceof Error ? error.message : "error"})\n`);
     });
 
     const watched = await goalWatch(
@@ -1677,6 +1719,7 @@ export async function runGoal(
     await docker(["stop", "--time", "5", ...containers]);
     await Promise.all(seats);
     await probing;
+    await tabling;
 
     // Each Agent's own trace is its home: Codex keeps sessions in ~/.codex, Claude Code in ~/.claude.
     for (const seat of records) {

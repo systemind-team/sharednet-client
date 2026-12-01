@@ -15,12 +15,20 @@ export interface BoardMessage {
 export interface Task {
   key: string;
   title: string;
-  owner: string;
-  status: "claimed" | "done";
+  /** Who holds it; null for an item on the board that nobody holds (listed with `add`, or given back with `release`). */
+  owner: string | null;
+  status: "open" | "claimed" | "done";
+  /** The act that put the task in its present hands: its claim or, for an open item, its listing or its release. */
   claim_sequence: number;
   done_sequence?: number;
   owner_name?: string | null;
 }
+/**
+ * A task act. `claim` and `done` are the board's first two; `add` (list an item nobody holds) and `release` (give one
+ * back) came with `--task-board open`. A client that does not know an act passes over it.
+ */
+export type TaskAct = "add" | "claim" | "release" | "done";
+const ACTS: readonly string[] = ["add", "claim", "release", "done"] satisfies readonly TaskAct[];
 export interface TaskBoard {
   /** Complete, ascending board history; implementations must paginate. */
   list(): Promise<BoardMessage[]>;
@@ -35,7 +43,7 @@ function titleKey(title: string): string {
 export function isTaskMessage(content: string): boolean {
   return content.startsWith(MARKER);
 }
-export function taskMessage(op: "claim" | "done", title: string): string {
+export function taskMessage(op: TaskAct, title: string): string {
   titleKey(title);
   return MARKER + JSON.stringify({ op, title: title.trim() });
 }
@@ -45,10 +53,14 @@ export function projectTasks(messages: BoardMessage[]): Task[] {
     if (!message.content.startsWith(MARKER) || !message.sender?.member_id) continue;
     try {
       const act = JSON.parse(message.content.slice(MARKER.length));
-      if (typeof act.title !== "string" || !["claim", "done"].includes(act.op)) continue;
-      const key = titleKey(act.title), task = tasks.get(key);
-      if (act.op === "claim" && !task) tasks.set(key, { key, title: act.title.trim(), owner: message.sender.member_id, owner_name: message.sender.name ?? null, status: "claimed", claim_sequence: message.sequence });
-      else if (act.op === "done" && task?.owner === message.sender.member_id && task.status === "claimed") {
+      if (typeof act.title !== "string" || !ACTS.includes(act.op)) continue;
+      const key = titleKey(act.title), task = tasks.get(key), who = message.sender.member_id;
+      const held = task?.status === "claimed" && task.owner === who;
+      // Whoever acts first wins: a title is listed or claimed once; only its holder gives it back or finishes it.
+      if (act.op === "add" && !task) tasks.set(key, { key, title: act.title.trim(), owner: null, owner_name: null, status: "open", claim_sequence: message.sequence });
+      else if (act.op === "claim" && (!task || task.status === "open")) tasks.set(key, { key, title: task?.title ?? act.title.trim(), owner: who, owner_name: message.sender.name ?? null, status: "claimed", claim_sequence: message.sequence });
+      else if (act.op === "release" && held) Object.assign(task, { owner: null, owner_name: null, status: "open", claim_sequence: message.sequence });
+      else if (act.op === "done" && held) {
         task.status = "done"; task.done_sequence = message.sequence;
       }
     } catch { /* Ordinary text or a malformed marker does not change tasks. */ }
@@ -65,7 +77,7 @@ export function recentTasks(tasks: Task[], n: number): Task[] {
 }
 export async function claimTask(board: TaskBoard, who: string, title: string): Promise<Task> {
   const key = titleKey(title);
-  if (projectTasks(await board.list()).some(t => t.key === key)) throw localError("task_taken", `Task ${JSON.stringify(title)} already exists. Choose a different task.`);
+  if (projectTasks(await board.list()).some(t => t.key === key && t.status !== "open")) throw localError("task_taken", `Task ${JSON.stringify(title)} already exists. Choose a different task.`);
   const posted = await board.post(taskMessage("claim", title));
   const messages = await board.list();
   if (!messages.some(m => m.sequence === posted.sequence && m.sender?.member_id === who && m.content === posted.content)) {
@@ -73,6 +85,16 @@ export async function claimTask(board: TaskBoard, who: string, title: string): P
   }
   const task = projectTasks(messages).find(t => t.key === key);
   if (task?.owner !== who || task.claim_sequence !== posted.sequence) throw localError("task_taken", `You did not win task ${JSON.stringify(title)}; an earlier claim owns it.`);
+  return task;
+}
+/** `task add`: list an item nobody holds. The first listing of a title wins; one that is already on the board is refused. */
+export async function addTask(board: TaskBoard, title: string): Promise<Task> {
+  const key = titleKey(title);
+  const present = projectTasks(await board.list()).find(t => t.key === key);
+  if (present) throw localError("task_exists", `${JSON.stringify(present.title)} is already on the board (${present.status}${present.owner_name ? `, held by ${present.owner_name}` : ""}).`);
+  const posted = await board.post(taskMessage("add", title));
+  const task = projectTasks(await board.list()).find(t => t.key === key);
+  if (!task || task.claim_sequence !== posted.sequence) throw localError("task_exists", `${JSON.stringify(title)} was listed by someone else first.`);
   return task;
 }
 export function pendingMentions(messages: BoardMessage[], me: { memberId: string; name: string | null }, through: number, readThrough: number): BoardMessage[] {
