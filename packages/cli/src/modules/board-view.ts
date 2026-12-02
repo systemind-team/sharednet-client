@@ -277,12 +277,15 @@ const namesPath = (content: string, path: string) => {
 };
 const numbersIn = (content: string) => new Set([...content.matchAll(/\bT(\d+)\b/gu)].map((match) => Number(match[1])));
 
-export const OWN_VIEW_HELP = `Each time you are woken, the message starts with your part of the board, as the runner keeps it from every agent's tool calls and the task acts: the item you are on, who else is on it, its files and latest note, and anyone else writing those files; with no item, a few that nobody is on. \`sharednet task claim "<what you take on>"\` (or an item's number, such as 12) puts you on an item, new or already there, and says who else is on it: it is never refused. Anyone on an item may \`sharednet task note 12 "<where it stands>"\` or \`sharednet task done 12\`. The whole board is in ${BOARD_MD}.`;
+export const OWN_VIEW_HELP = `Each time you are woken, the message starts with your part of the board, as the runner keeps it from every agent's tool calls and the task acts: the item you are on, who else is on it, its files and latest note, and anyone else writing those files; with no item, the items nobody is on that are shown to you: each is shown to one agent on no item. \`sharednet task claim "<what you take on>"\` (or an item's number, such as 12) puts you on an item, new or already there, and says who else is on it: it is never refused. Anyone on an item may \`sharednet task note 12 "<where it stands>"\` or \`sharednet task done 12\`. The whole board is in ${BOARD_MD}.`;
 
 /**
  * `--activity-view=own`: the board BoardView keeps, everyone on an item alike, of which a seat is shown only its own part: the
- * items it is on, who else is on them, anyone else writing their files, and with nothing of its own a few items nobody is on.
- * What it is shown does not grow with the team; the whole board stays in `board.md` for whoever reads it.
+ * items it is on, who else is on them, anyone else writing their files, and with nothing of its own the items nobody is on
+ * that are shown to it. Each of those is shown to one agent: of the agents on no item whose claim does not stand, the one
+ * rendezvous hashing ranks first for it. Every agent's view agrees on who that is, without a lead or a lock, so agents woken
+ * together are not all shown the same item; the item moves to another agent only when its agent takes an item or its claim
+ * stands. What a seat is shown does not grow with the team; the whole board stays in `board.md` for whoever reads it.
  */
 export class OwnView extends BoardView {
   protected override readonly together = true;
@@ -292,11 +295,13 @@ export class OwnView extends BoardView {
     const mine = board.items.filter((item) => item.status !== "done" && (item.holder === you || item.helpers.includes(you)));
     const open = board.items.filter((item) => item.status === "open");
     const outside = mine.flatMap((item) => item.others.map((write) => `${write.seat} (T${item.id} ${write.path}, ${minutes(now - write.at)} ago)`));
-    const nobody = open.slice(0, OPEN_AT_MOST).map((item) => `T${item.id} ${JSON.stringify(item.title)}`).join(", ") + (open.length > OPEN_AT_MOST ? ` and ${open.length - OPEN_AT_MOST} more` : "");
+    const free = board.seats.filter((seat) => seat.items.length === 0 && !this.stands(seat.name)).map((seat) => seat.name);
+    const yours = open.filter((item) => rendezvous(item.id, free) === you);
+    const nobody = yours.slice(0, OPEN_AT_MOST).map((item) => `T${item.id} ${JSON.stringify(item.title)}`).join(", ") + (yours.length > OPEN_AT_MOST ? ` and ${yours.length - OPEN_AT_MOST} more` : "");
     return [
       `Your part of the board (from every agent's tool calls and the task acts, not from what anyone said; the whole board is ${BOARD_MD}):`,
       `${board.items.length - open.length - board.items.filter((item) => item.status === "done").length} items being worked on, ${open.length} that nobody is on, ${board.items.filter((item) => item.status === "done").length} done.`,
-      ...(mine.length ? mine.map((item) => this.part(item, you)) : [`You are on no item.${open.length ? ` Nobody is on ${nobody}: \`sharednet task claim ${open[0]!.id}\` puts you on one.` : ""}`]),
+      ...(mine.length ? mine.map((item) => this.part(item, you)) : [`You are on no item.${yours.length ? ` Nobody is on ${nobody}, shown to you alone: \`sharednet task claim ${yours[0]!.id}\` puts you on ${yours.length > 1 ? "one" : "it"}.` : ""}`]),
       list("Also writing your files", [...outside, ...this.alsoWriting(you, mine)], MOST),
       ...(unshown.length ? [`Posts not handed to you: ${unshown.length}; \`sharednet read\` shows them.`] : []),
     ].filter((line): line is string => line !== null).join("\n");
@@ -310,4 +315,22 @@ export class OwnView extends BoardView {
       ...(item.note ? [`note (${item.note.by ?? "?"}): ${JSON.stringify(excerpt(item.note.text))}`] : []),
     ].join("; ");
   }
+}
+
+/**
+ * Rendezvous (highest random weight) hashing: which of `names` item `id` is shown to. The answer depends on the id and the
+ * names only, so every view gives the same one, and it changes only when that name leaves `names`. FNV-1a, then murmur3's
+ * finalizer so that names differing in one digit spread evenly.
+ */
+export function rendezvous(id: number, names: readonly string[]): string | null {
+  let best: string | null = null, top = -1;
+  for (const name of names) {
+    let hash = 0x811c9dc5;
+    for (const char of `${id}:${name}`) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193);
+    hash = Math.imul(hash ^ (hash >>> 16), 0x85ebca6b);
+    hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35);
+    const weight = (hash ^ (hash >>> 16)) >>> 0;
+    if (weight > top) [best, top] = [name, weight];
+  }
+  return best;
 }

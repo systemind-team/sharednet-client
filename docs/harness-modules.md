@@ -106,8 +106,11 @@ Not yet: resuming seats on a timer.
   part only. Everyone on an item is on it alike: a claim of an item others are on puts the claimant on
   it too (never refused), anyone on it may note or finish it, and when the first gives it back the next
   keeps it. A wake starts with the items the seat is on, who else is on them, their files and latest
-  note, and anyone else writing those files; with nothing of its own, three items nobody is on. Its
-  length does not grow with the team. A claim says who else is on the item and who is on the same
+  note, and anyone else writing those files; with nothing of its own, the items nobody is on that are
+  shown to it. Each of those is shown to one agent: of the agents on no item whose claim does not stand,
+  the one rendezvous hashing ranks first for it, so agents woken together are not all sent to the same
+  item (the whole board's view showed them all one list, and in a 64-seat run ten free seats joined one
+  new item within twenty seconds). Its length does not grow with the team. A claim says who else is on the item and who is on the same
   files (by files only); a command ends with collisions only (files the seat wrote that are another
   item's, outside writes to its own). Who wakes is the routing's, as under the whole board's view.
 - New: `--activity-view=runner` ends every wake with what the runner saw each seat do, from its

@@ -10,7 +10,7 @@ import type { ApiClient } from "./api-client.ts";
 import { projectTasks, taskMessage, type BoardMessage } from "./board-controls.ts";
 import { DEFAULT_IMAGE, containerName, parseAgents, roomRules, routeWake, runGoal, type DockerRunner, type WakeShape } from "./goal-run.ts";
 import { DEFAULT_MODULES, seatEnvironment } from "./modules/index.ts";
-import { BoardView, OWN_VIEW_HELP, OwnView, type BoardState } from "./modules/board-view.ts";
+import { BoardView, OWN_VIEW_HELP, OwnView, rendezvous, type BoardState } from "./modules/board-view.ts";
 import { boardNews, itemTitle, overlapping } from "./modules/board-news.ts";
 import { parseActivityView } from "./modules/state.ts";
 import type { RoomLine } from "./modules/runner-view.ts";
@@ -455,19 +455,52 @@ describe("the own view (--activity-view=own)", () => {
       "You are on T1 \"Parser\" with codex-1; files src/parser.ts, src/parse-tree.ts",
       "Also writing your files: codex-4 (T1 src/parser.ts, 0 min ago)",
     ]);
-    expect(view.digest("codex-3", [{ content: "@all lexer next", sender: { member_id: member("codex-1"), name: "codex-1" } }]).split("\n").slice(2)).toEqual([
-      "You are on no item. Nobody is on T2 \"Lexer\": `sharednet task claim 2` puts you on one.",
-      "Posts not handed to you: 1; `sharednet read` shows them.",
-    ]);
+    // codex-3 and codex-4 are on no item: T2 is shown to one of them.
+    const shown = rendezvous(2, ["codex-3", "codex-4"])!, other = shown === "codex-3" ? "codex-4" : "codex-3";
+    const offered = view.digest(shown, [{ content: "@all lexer next", sender: { member_id: member("codex-1"), name: "codex-1" } }]).split("\n");
+    expect(offered[2]).toBe("You are on no item. Nobody is on T2 \"Lexer\", shown to you alone: `sharednet task claim 2` puts you on it.");
+    expect(offered.at(-1)).toBe("Posts not handed to you: 1; `sharednet read` shows them.");
+    expect(view.digest(other).split("\n")[2]).toBe("You are on no item.");
     // What a seat is shown does not grow with the board: fifty more items, the same lines.
     const lines = view.digest("codex-2").split("\n").length;
     for (let i = 0; i < 50; i += 1) view.room(act("codex-4", i % 2 ? "claim" : "add", `Item ${i}`));
     expect(view.digest("codex-2").split("\n")).toHaveLength(lines);
-    expect(view.digest("codex-3")).toContain("Nobody is on T2 \"Lexer\", T3 \"Item 0\", T5 \"Item 2\" and 23 more");
+    // codex-4 is on items now: everything nobody is on is shown to codex-3.
+    expect(view.digest("codex-3")).toContain("Nobody is on T2 \"Lexer\", T3 \"Item 0\", T5 \"Item 2\" and 23 more, shown to you alone");
     // Done, an item leaves the seat's part.
     view.room(act("codex-1", "done", "Parser"));
     expect(view.digest("codex-2")).toContain("You are on no item.");
     expect(view.json().items[0]).toMatchObject({ status: "done" });
+  });
+
+  it("shows each item nobody is on to one agent on no item, so agents woken together are not sent to the same one", () => {
+    const standing = new Set(["codex-7"]);
+    const view = new OwnView(team(12), { now: () => Date.parse(AT), isClaim: () => false, stands: (seat) => standing.has(seat), workspaces: ["/workspace"] });
+    for (let i = 1; i <= 12; i += 1) view.turn(`codex-${i}`, true);
+    view.room(act("codex-1", "claim", "Held"));
+    for (let i = 0; i < 9; i += 1) view.room(act("codex-2", "add", `Item ${i}`));
+    const count = (seat: string) => {
+      const line = view.digest(seat).split("\n")[2]!;
+      if (!line.startsWith("You are on no item.")) return 0;
+      return [...line.matchAll(/\bT\d+ "/gu)].length + Number(/ and (\d+) more/u.exec(line)?.[1] ?? 0);
+    };
+    const seats = Array.from({ length: 12 }, (_, i) => `codex-${i + 1}`);
+    const shown = () => Object.fromEntries(seats.map((seat) => [seat, count(seat)]));
+    let now = shown();
+    // Every open item is shown exactly once, never to the agent on an item or the one whose claim stands, and to several agents.
+    expect(Object.values(now).reduce((a, b) => a + b, 0)).toBe(9);
+    expect(now["codex-1"]).toBe(0);
+    expect(now["codex-7"]).toBe(0);
+    expect(Object.values(now).filter((n) => n > 0).length).toBeGreaterThan(3);
+    // An agent takes one of its items: the rest of its items move to other agents on no item, still once each.
+    const taker = seats.find((seat) => now[seat]! > 0)!;
+    view.room(act(taker, "claim", view.digest(taker).match(/T\d+ "([^"]+)"/u)![1]!));
+    now = shown();
+    expect(now[taker]).toBe(0);
+    expect(Object.values(now).reduce((a, b) => a + b, 0)).toBe(8);
+    // Its claim no longer standing, codex-7 is shown its share again.
+    standing.clear();
+    expect(Object.values(shown()).reduce((a, b) => a + b, 0)).toBe(8);
   });
 
   it("tells a seat of collisions only, finds overlaps by files only, and is a module of its own", () => {
