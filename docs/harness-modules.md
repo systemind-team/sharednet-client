@@ -102,6 +102,14 @@ Not yet: resuming seats on a timer.
   the board share; never to refuse it), and to end its
   commands with what changed since it last looked: files it wrote that are another item's, and on its own
   items outside writes, new helpers and stalls.
+- New: `--activity-view=own` (with `--task-board open`): the same board, of which a seat is shown its own
+  part only. Everyone on an item is on it alike: a claim of an item others are on puts the claimant on
+  it too (never refused), anyone on it may note or finish it, and when the first gives it back the next
+  keeps it. A wake starts with the items the seat is on, who else is on them, their files and latest
+  note, and anyone else writing those files; with nothing of its own, three items nobody is on. Its
+  length does not grow with the team. A claim says who else is on the item and who is on the same
+  files (by files only); a command ends with collisions only (files the seat wrote that are another
+  item's, outside writes to its own). Who wakes is the routing's, as under the whole board's view.
 - New: `--activity-view=runner` ends every wake with what the runner saw each seat do, from its
   own harness stream and the Room's log, never from what anyone said: whether it is in a turn and
   for how long, which file it last wrote and when, whose claim stands, which board items it holds;
@@ -186,7 +194,7 @@ with `index.ts` holding their defaults, the run record and the environment a sea
 | --- | --- | --- |
 | `state.ts` | `--task-judge`, `--activity-view`, `--task-board` | Board, Delivery |
 | `runner-view.ts` | `--activity-view=runner` | Delivery |
-| `board-view.ts`, `board-news.ts` | `--activity-view=board`, `--message-routing board` | Delivery, Activation |
+| `board-view.ts`, `board-news.ts` | `--activity-view=board`, `--activity-view=own`, `--message-routing board` | Delivery, Activation |
 | `team.ts` | `--roster` | Team |
 | `topology.ts` | `--topology` | Delivery |
 | `protocol.ts` | `--message-schema` | Board |

@@ -10,7 +10,7 @@ import type { ApiClient } from "./api-client.ts";
 import { projectTasks, taskMessage, type BoardMessage } from "./board-controls.ts";
 import { DEFAULT_IMAGE, containerName, parseAgents, roomRules, routeWake, runGoal, type DockerRunner, type WakeShape } from "./goal-run.ts";
 import { DEFAULT_MODULES, seatEnvironment } from "./modules/index.ts";
-import { BoardView, type BoardState } from "./modules/board-view.ts";
+import { BoardView, OWN_VIEW_HELP, OwnView, type BoardState } from "./modules/board-view.ts";
 import { boardNews, itemTitle, overlapping } from "./modules/board-news.ts";
 import { parseActivityView } from "./modules/state.ts";
 import type { RoomLine } from "./modules/runner-view.ts";
@@ -423,5 +423,70 @@ describe("the board view under mentions-only routing", () => {
     expect(prompts[0]).toContain("Items have numbers, such as T12");
     expect(prompts[0]).not.toContain("you rest until someone names you");
     expect(prompts[0]).not.toContain("whoever holds an item it names");
+  });
+});
+
+describe("the own view (--activity-view=own)", () => {
+  const message = (seq: number, who: string, op: "add" | "claim" | "release" | "done" | "join", title: string): BoardMessage => ({ sequence: seq, content: taskMessage(op, title), sender: { member_id: who, name: who } });
+  it("puts everyone on an item alike: a claim of someone's item joins it, anyone on it finishes it, and the next keeps it", () => {
+    const acts = [message(2, "a", "claim", "Parser"), message(3, "b", "claim", "Parser"), message(4, "c", "join", "Parser")];
+    expect(projectTasks(acts, { together: true })[0]).toMatchObject({ owner: "a", helpers: ["b", "c"], status: "claimed" });
+    expect(projectTasks(acts)[0]).toMatchObject({ owner: "a", helpers: ["c"] });   // the whole board's: the second claim is no act
+    expect(projectTasks([...acts, message(5, "c", "done", "Parser")], { together: true })[0]).toMatchObject({ status: "done" });
+    expect(projectTasks([...acts, message(5, "c", "done", "Parser")])[0]).toMatchObject({ status: "claimed" });
+    const handed = projectTasks([...acts, message(5, "a", "release", "Parser")], { together: true })[0]!;
+    expect(handed).toMatchObject({ owner: "b", helpers: ["c"], status: "claimed" });
+    expect(projectTasks([message(2, "a", "claim", "Parser"), message(3, "a", "release", "Parser")], { together: true })[0]).toMatchObject({ owner: null, status: "open" });
+  });
+
+  it("shows a seat its own part only: its items, who else is on them, who else writes their files; with nothing, a few open items", () => {
+    const clock = { now: Date.parse(AT) };
+    const view = new OwnView(team(4), { now: () => clock.now, isClaim: (text) => /^DONE\b/.test(text), workspaces: ["/workspace"] });
+    for (const seat of ["codex-1", "codex-2", "codex-3", "codex-4"]) view.turn(seat, true);
+    view.room(act("codex-1", "claim", "Parser"));
+    view.harness("codex-1", write("/workspace/src/parser.ts"));
+    view.room(act("codex-2", "claim", "Parser"));
+    view.harness("codex-2", write("/workspace/src/parse-tree.ts"));   // its own write, on the item it is on now
+    view.room(act("codex-3", "add", "Lexer"));
+    view.harness("codex-4", write("/workspace/src/parser.ts"));
+    expect(view.digest("codex-2").split("\n")).toEqual([
+      "Your part of the board (from every agent's tool calls and the task acts, not from what anyone said; the whole board is /run/sharednet/board.md):",
+      "1 items being worked on, 1 that nobody is on, 0 done.",
+      "You are on T1 \"Parser\" with codex-1; files src/parser.ts, src/parse-tree.ts",
+      "Also writing your files: codex-4 (T1 src/parser.ts, 0 min ago)",
+    ]);
+    expect(view.digest("codex-3", [{ content: "@all lexer next", sender: { member_id: member("codex-1"), name: "codex-1" } }]).split("\n").slice(2)).toEqual([
+      "You are on no item. Nobody is on T2 \"Lexer\": `sharednet task claim 2` puts you on one.",
+      "Posts not handed to you: 1; `sharednet read` shows them.",
+    ]);
+    // What a seat is shown does not grow with the board: fifty more items, the same lines.
+    const lines = view.digest("codex-2").split("\n").length;
+    for (let i = 0; i < 50; i += 1) view.room(act("codex-4", i % 2 ? "claim" : "add", `Item ${i}`));
+    expect(view.digest("codex-2").split("\n")).toHaveLength(lines);
+    expect(view.digest("codex-3")).toContain("Nobody is on T2 \"Lexer\", T3 \"Item 0\", T5 \"Item 2\" and 23 more");
+    // Done, an item leaves the seat's part.
+    view.room(act("codex-1", "done", "Parser"));
+    expect(view.digest("codex-2")).toContain("You are on no item.");
+    expect(view.json().items[0]).toMatchObject({ status: "done" });
+  });
+
+  it("tells a seat of collisions only, finds overlaps by files only, and is a module of its own", () => {
+    const state: BoardState = {
+      at: 1_000,
+      items: [{ id: 1, title: "Fix the parser in src/parser.ts", status: "held", holder: "codex-1", helpers: [], since: 0, moved: 900, files: [{ path: "src/parser.ts", seat: "codex-1", at: 900 }], others: [], note: null }],
+      seats: [{ name: "codex-1", member_id: "i_A", working: true, items: [1] }],
+    };
+    const first = boardNews(state, "codex-1", null, { collisionsOnly: true });
+    const later: BoardState = { ...state, at: 2_000, items: [{ ...state.items[0]!, status: "stalled", helpers: ["codex-3"], others: [{ path: "src/parser.ts", seat: "codex-2", at: 1_500 }] }] };
+    expect(boardNews(later, "codex-1", first.seen, { collisionsOnly: true }).news).toEqual(["codex-2 wrote src/parser.ts, a file of your T1"]);
+    const many: BoardState = { ...state, items: Array.from({ length: 20 }, (_, i) => ({ ...state.items[0]!, id: i + 1, files: [], holder: `codex-${i + 3}`, title: i === 4 ? "Audit the config package" : `Audit the ${["lexer", "parser", "vm", "codegen", "stdlib"][i % 5]} ${i}` })) };
+    expect(overlapping(many, "Inspect config parsing", "codex-1").length).toBe(1);
+    expect(overlapping(many, "Inspect config parsing", "codex-1", { words: false })).toEqual([]);
+    expect(overlapping(state, "Audit src/parser.ts", "codex-9", { words: false })).toMatchObject([{ item: "T1", files: ["src/parser.ts"] }]);
+    expect(parseActivityView("own")).toBe("own");
+    expect(seatEnvironment({ ...DEFAULT_MODULES, activityView: "own", taskBoard: "open" })).toEqual(["-e", "SHAREDNET_TASK_BOARD=open", "-e", "SHAREDNET_ACTIVITY_VIEW=own"]);
+    const rules = roomRules({ seat: parseAgents(["codex"])[0]!, seats: parseAgents(["codex", "codex"]), messageRouting: "mentions-only", modules: { ...DEFAULT_MODULES, activityView: "own", taskBoard: "open" } });
+    expect(rules).toContain(OWN_VIEW_HELP);
+    expect(OWN_VIEW_HELP).toContain("it is never refused");
   });
 });

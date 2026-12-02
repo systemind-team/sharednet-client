@@ -62,6 +62,6 @@ export function seatEnvironment(modules: HarnessModules): string[] {
     ...(modules.taskJudge !== "off" ? ["-e", `SHAREDNET_TASK_JUDGE=${modules.taskJudge}`] : []),
     ...(modules.messageSchema !== "free" ? ["-e", `SHAREDNET_MESSAGE_SCHEMA=${modules.messageSchema}`] : []),
     ...((modules.taskBoard ?? "off") !== "off" ? ["-e", `SHAREDNET_TASK_BOARD=${modules.taskBoard}`] : []),
-    ...(modules.activityView === "board" ? ["-e", "SHAREDNET_ACTIVITY_VIEW=board"] : []),
+    ...(modules.activityView === "board" || modules.activityView === "own" ? ["-e", `SHAREDNET_ACTIVITY_VIEW=${modules.activityView}`] : []),
   ];
 }

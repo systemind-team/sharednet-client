@@ -30,6 +30,8 @@ const MOST = 6;
 /** Up to this many seats every wake lists every item held; above it, the reader's own and what changed. */
 const WHOLE_BOARD_UP_TO = 16;
 const CHANGES_AT_MOST = 8;
+/** Items nobody is on that the own view names to a seat with nothing of its own. */
+const OPEN_AT_MOST = 3;
 const TOOL_CALL = /"type":"(command_execution|file_change|mcp_tool_call|tool_use)"/u;
 
 interface Item { id: number; files: Map<string, { at: number; seat: string }>; since: number; moved: number }
@@ -38,6 +40,8 @@ export interface BoardState { at: number; items: BoardItem[]; seats: Array<{ nam
 type Post = { content: string; sender?: { member_id?: string; name?: string | null } };
 
 export class BoardView extends RunnerView {
+  /** Whether everyone on an item is on it alike (board-controls.ts `projectTasks`): the own view's board. */
+  protected readonly together: boolean = false;
   private readonly items = new Map<string, Item>();
   /** The item each seat acted on last: its writes go to that item while it still holds or helps it. */
   private readonly current = new Map<string, string>();
@@ -85,9 +89,10 @@ export class BoardView extends RunnerView {
     const task = act && this.tasks().find((t) => t.key === taskKey(act.title));
     if (!act || !seat || !task) return;
     const item = this.itemOf(task.key), now = this.options.now();
-    const took = (act.op === "claim" && this.holder(task) === seat) || (act.op === "join" && this.helpers(task).includes(seat));
-    if (act.op === "claim" && took) [item.since, item.moved] = [now, now];
-    if (act.op === "join" || act.op === "note") item.moved = now;
+    // A claim or a join that put the seat on the item (together, a claim of an item others are on is a join).
+    const took = (act.op === "claim" || act.op === "join") && this.members(task).includes(seat);
+    if (act.op === "claim" && this.holder(task) === seat) [item.since, item.moved] = [now, now];
+    else if (took || act.op === "note") item.moved = now;
     if (act.op === "claim" || act.op === "join" || act.op === "note") this.current.set(seat, task.key);
     // What the seat wrote just before it took the item is the item's: work often starts before the claim, or the claim reaches the board after it.
     if (took) {
@@ -181,7 +186,7 @@ export class BoardView extends RunnerView {
 
   /** The board's tasks, projected again only when a task act has come in since. */
   protected override tasks(): Task[] {
-    if (this.projected.acts !== this.taskActs.length) this.projected = { acts: this.taskActs.length, tasks: this.taskActs.length ? projectTasks(this.taskActs) : [] };
+    if (this.projected.acts !== this.taskActs.length) this.projected = { acts: this.taskActs.length, tasks: this.taskActs.length ? projectTasks(this.taskActs, { together: this.together }) : [] };
     return this.projected.tasks;
   }
 
@@ -198,7 +203,7 @@ export class BoardView extends RunnerView {
   }
 
   /** Other seats writing files the reader wrote lately outside its items. */
-  private alsoWriting(you: string, mine: readonly BoardItem[]): string[] {
+  protected alsoWriting(you: string, mine: readonly BoardItem[]): string[] {
     const now = this.options.now(), covered = new Set(mine.flatMap((item) => item.files.map((file) => file.path)));
     const recent = this.recentWrites.filter((write) => now - write.at < RECENT_MS && !write.path.startsWith("/"));
     const yours = new Set(recent.filter((write) => write.seat === you && !covered.has(write.path)).map((write) => write.path));
@@ -271,3 +276,38 @@ const namesPath = (content: string, path: string) => {
   return false;
 };
 const numbersIn = (content: string) => new Set([...content.matchAll(/\bT(\d+)\b/gu)].map((match) => Number(match[1])));
+
+export const OWN_VIEW_HELP = `Each time you are woken, the message starts with your part of the board, as the runner keeps it from every agent's tool calls and the task acts: the item you are on, who else is on it, its files and latest note, and anyone else writing those files; with no item, a few that nobody is on. \`sharednet task claim "<what you take on>"\` (or an item's number, such as 12) puts you on an item, new or already there, and says who else is on it: it is never refused. Anyone on an item may \`sharednet task note 12 "<where it stands>"\` or \`sharednet task done 12\`. The whole board is in ${BOARD_MD}.`;
+
+/**
+ * `--activity-view=own`: the board BoardView keeps, everyone on an item alike, of which a seat is shown only its own part: the
+ * items it is on, who else is on them, anyone else writing their files, and with nothing of its own a few items nobody is on.
+ * What it is shown does not grow with the team; the whole board stays in `board.md` for whoever reads it.
+ */
+export class OwnView extends BoardView {
+  protected override readonly together = true;
+
+  override digest(you: string, unshown: readonly Post[] = []): string {
+    const board = this.json(), now = this.options.now();
+    const mine = board.items.filter((item) => item.status !== "done" && (item.holder === you || item.helpers.includes(you)));
+    const open = board.items.filter((item) => item.status === "open");
+    const outside = mine.flatMap((item) => item.others.map((write) => `${write.seat} (T${item.id} ${write.path}, ${minutes(now - write.at)} ago)`));
+    const nobody = open.slice(0, OPEN_AT_MOST).map((item) => `T${item.id} ${JSON.stringify(item.title)}`).join(", ") + (open.length > OPEN_AT_MOST ? ` and ${open.length - OPEN_AT_MOST} more` : "");
+    return [
+      `Your part of the board (from every agent's tool calls and the task acts, not from what anyone said; the whole board is ${BOARD_MD}):`,
+      `${board.items.length - open.length - board.items.filter((item) => item.status === "done").length} items being worked on, ${open.length} that nobody is on, ${board.items.filter((item) => item.status === "done").length} done.`,
+      ...(mine.length ? mine.map((item) => this.part(item, you)) : [`You are on no item.${open.length ? ` Nobody is on ${nobody}: \`sharednet task claim ${open[0]!.id}\` puts you on one.` : ""}`]),
+      list("Also writing your files", [...outside, ...this.alsoWriting(you, mine)], MOST),
+      ...(unshown.length ? [`Posts not handed to you: ${unshown.length}; \`sharednet read\` shows them.`] : []),
+    ].filter((line): line is string => line !== null).join("\n");
+  }
+
+  private part(item: BoardItem, you: string): string {
+    const others = [item.holder, ...item.helpers].filter((name): name is string => name !== null && name !== you);
+    return [
+      `You are on T${item.id} ${JSON.stringify(item.title)}${others.length ? ` with ${others.join(", ")}` : ", alone"}`,
+      ...(item.files.length ? [`files ${item.files.slice(0, MOST).map((file) => file.path).join(", ")}${item.files.length > MOST ? ` and ${item.files.length - MOST} more` : ""}`] : []),
+      ...(item.note ? [`note (${item.note.by ?? "?"}): ${JSON.stringify(excerpt(item.note.text))}`] : []),
+    ].join("; ");
+  }
+}
