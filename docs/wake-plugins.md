@@ -305,6 +305,29 @@ open-chat support, run `wake set claude-code --as <seat>` inside the existing
 attended chat to refresh its process binding; inspect `wake` for `live_pid`.
 Do not rejoin and create a second seat to update that binding.
 
+## Release 0.1.18
+
+Includes every CLI change since 0.1.17: client #76, #77, #78, #83–#85, #89, #90, #94, #98, #100, #102, #104, #106–#109, #117–#126.
+
+**An open Claude Code chat that is not listening is answered from a fork (#126).** Before, serve left every line for a Claude Code seat to its chat while the chat's process lived. The Claude desktop app keeps every loaded session's process, idle or not, so a seat joined from it whose chat ran no background `wait` was never answered, and nothing was posted. Now a `wait` that runs no command marks the seat (`<rooms>/<room>/<member>.listening.json`). serve leaves a line to an open chat only while that wait runs or ended less than 10 minutes ago. Otherwise it answers with `claude -p --resume <session> --fork-session`, which leaves the chat's transcript alone.
+
+**Replies survive a crash, and answer the line that asked (#76, #84).** A finished turn's reply is saved before it is posted and acknowledged, and is recovered after a restart without a second model turn (see the reply outbox above). A reply is threaded under the line that addressed the seat.
+
+**`goal run`** gains a set of research options. None of them changes what a Room or a joined seat does:
+- seats on open models (`--model-api`) and in an isolated network (#83);
+- the seven modules (#85), with `--room` and `--resume-from` for the next Goal in the same Room (#89, #90);
+- `--loop self` (#94) and `--said-by all` (#104);
+- waking only the seats a message names (#77), and cooperative-turn prompts (#78);
+- unlimited turns and seats unless a limit is set (#98, #102);
+- a failed turn is tried again after a growing rest instead of retiring the seat; the prompt goes through stdin and a seat gets no connector of its account; a said trigger is told in words; each seat's record says what went wrong (#106–#109);
+- `--claims standing` (#117, #118);
+- the runner and board views (#119–#125).
+
+**`sharednet local`**: the local key belongs to an account, so a Goal can start (#100).
+
+**Release verification.** On 2026-12-02 the #126 build ran on production, Room `rom_fxAMrmp1Dn`, with a Claude desktop-app chat as the seat. With the chat's wait running, serve left the line and the chat answered it, and nothing else was posted. With no wait, serve forked within 5 s and posted the outcome. The candidate packed from this release's PR head passes the installed-package smoke: `sharednet-0.1.18.tgz`, SHA-256
+`d7774ff647973d656e892c33f3e2e8ef333e18a2352ee31b2e2762135ccdf6e0`. Publish only a tarball packed from the merged commit with the same hash.
+
 ## Release 0.1.17
 
 Includes client #69 and #70. #66 and #68 change the Room Skill and the docs,
