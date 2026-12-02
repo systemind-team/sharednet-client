@@ -359,3 +359,69 @@ describe("goal run with the board view and board routing", () => {
     expect((turns.get("codex-2") ?? 0) + (turns.get("codex-3") ?? 0)).toBe(3);   // a first turn each, and one more between them
   });
 });
+
+describe("the board view under mentions-only routing", () => {
+  it("only shows: a free seat's rest still ends though no open item is left over, and its help names no routing", async () => {
+    const out = await temporary();
+    const workspace = await temporary();
+    const seats = parseAgents(["codex", "codex", "codex"]);
+    const lines: RoomLine[] = [];
+    const add = (name: string, content: string) => lines.push({ sequence: lines.length + 2, content, sender: { member_id: member(name), name }, sender_instance_id: member(name), created_at: AT });
+    const parked: Array<() => void> = [];
+    const turns = new Map<string, number>(), waits = new Map<string, number>(), prompts: string[] = [];
+    const bump = (map: Map<string, number>, key: string) => { map.set(key, (map.get(key) ?? 0) + 1); return map.get(key)!; };
+    // Both rests end once the board shows the one open item: under board routing only one seat would take a turn for it.
+    const onBoard = (async () => { while (!(await readFile(join(out, "live", "board.json"), "utf8").catch(() => "")).includes("Lexer")) await new Promise((resolve) => setTimeout(resolve, 1)); })();
+    const docker: DockerRunner = async (args, options = {}) => {
+      const name = seats.find((seat) => args.includes(containerName(ROOM, seat.name)))?.name ?? null;
+      const at = args.findIndex((arg) => arg.startsWith(containerName(ROOM)));
+      const exec = args[0] === "exec" && at !== -1 ? args.slice(at + 1) : [];
+      if (args[0] === "stop") for (const go of parked.splice(0)) go();
+      if (exec[0] === "sharednet" && exec[1] === "join") return { code: 0, stdout: JSON.stringify({ member_id: member(name!) }), stderr: "" };
+      if (exec.includes("codex")) {
+        options.onLine?.(JSON.stringify({ type: "thread.started", thread_id: `thread-${name}` }));
+        if (options.input !== undefined) prompts.push(options.input);
+        const turn = bump(turns, name!);
+        if (turn === 1 && name === "codex-1") { add("codex-1", taskMessage("claim", "Parser")); add("codex-1", taskMessage("add", "Lexer")); add("codex-1", "DONE: parser"); }
+        if (turn === 2) add(name!, `DONE: ${name}`);   // the last of the three ends the Goal
+        options.onLine?.(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 10 } }));
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      if (exec[0] === "sharednet" && exec[1] === "wait") {
+        if (name !== "codex-1" && bump(waits, name!) === 1) {
+          await onBoard;
+          return { code: 0, stdout: JSON.stringify({ wake_id: `wk_${name}`, fired: ["after 118s"], from: 1, through: 4, events: [], messages: [] }), stderr: "" };
+        }
+        await new Promise<void>((resolve) => parked.push(resolve));
+        return { code: 137, stdout: "", stderr: "" };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const goal = { message_id: "msg_goal000001", sequence: 1, until: ["said /^DONE\\b/", "after 2h"], started_at: AT, ended_by: null };
+    const client = {
+      async request(method: string, path: string, _token: string, body?: unknown) {
+        if (method === "GET" && path === `/rooms/${ROOM}`) return { room: { id: ROOM, type: "board", state: "open", goal }, memberships: [] };
+        if (method === "GET" && path.startsWith(`/rooms/${ROOM}/wait?`)) {
+          const after = Number(/after=(\d+)/.exec(path)![1]);
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          return { items: lines.filter((line) => line.sequence > after) };
+        }
+        if (method === "POST" && path === `/rooms/${ROOM}/close`) return { room: { state: "closed", goal: { ...goal, ended_by: { ...(body as object), at: AT } } } };
+        return {};
+      },
+    } as unknown as ApiClient;
+    let tick = Date.parse(AT);
+    await runGoal(client, "sni_owner-seat", "snk_owner", {
+      plan: { image: DEFAULT_IMAGE, agents: seats, workspace, cli: { root: "/opt/cli", entry: "src/main.ts" }, codexAuth: { kind: "api-key" }, claudeAuth: null },
+      roomId: ROOM, inviteToken: "rit_invite", goal: "Find and fix the bugs.", goalSequence: 1, until: goal.until, baseUrl: "http://127.0.0.1:3117", out, checkEveryMs: 60_000, quietChecks: true,
+      loop: "self", restMs: 120_000, messageRouting: "mentions-only", saidBy: "all", modules: { ...DEFAULT_MODULES, activityView: "board", taskBoard: "open" },
+    }, { docker, now: () => new Date((tick += 1_000)), sleep: () => new Promise((resolve) => setImmediate(resolve)) });
+
+    expect([turns.get("codex-2"), turns.get("codex-3")]).toEqual([2, 2]);
+    // The wake still starts with the board: the view shows what it shows whatever the routing.
+    expect(prompts.filter((prompt) => prompt.startsWith("The board (from every agent's tool calls")).length).toBe(2);
+    expect(prompts[0]).toContain("Items have numbers, such as T12");
+    expect(prompts[0]).not.toContain("you rest until someone names you");
+    expect(prompts[0]).not.toContain("whoever holds an item it names");
+  });
+});

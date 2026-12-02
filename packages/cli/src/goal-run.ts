@@ -629,7 +629,7 @@ export function roomRules(input: { seat: AgentSpec; seats: readonly AgentSpec[];
       "Messages mentioning known teammates wake only those teammates. No mention, @all, or unknown-only names broadcast. Explicit board reads still show all messages. Use exact teammate names from the roster.",
       "Do not run `sharednet wait` or `sharednet watch`: end your turn when waiting; the runner supplies messages routed to you.",
     ] : input.messageRouting === "board" ? [
-      "A message wakes the teammates it names with @name, and whoever holds an item it names by number (T12) or by one of its files; a holder's messages also wake those helping. Any other message, @all among them, wakes nobody: it stays on the board, and your next wake counts it.",
+      "A message wakes the teammates it names with @name, and whoever holds an item it names by number (T12) or by one of its files; a holder's messages also wake those helping. Any other message, @all among them, wakes nobody: it stays on the board, and your next wake counts it. With no item of your own and none open, you rest until someone names you.",
       "Do not run `sharednet wait` or `sharednet watch`: end your turn when waiting; the runner supplies what is addressed to you.",
     ] : input.messageRouting === "mentions-only" ? [
       "A message wakes only the teammates it names with @name, using the exact names from the roster; @all wakes everyone. A message that names nobody wakes nobody: it stays on the board for whoever reads it. When someone else must act on what you say, name them, or nobody will.",
@@ -1546,9 +1546,11 @@ export async function runGoal(
     const viewOptions = { now: () => dependencies.now().getTime(), isClaim, ...(board ? { stands: (name: string) => board.stands(name) } : {}), roster: modules.roster ?? "names", workspaces: [CONTAINER_WORKSPACE, ...aliases] };
     const boardView = live && modules.activityView === "board" ? new BoardView(records, viewOptions) : null;
     const view = boardView ?? (live ? new RunnerView(records, viewOptions) : null);
-    // A seat that holds or helps nothing rests until named: while its claim stands and, with the board view, while no open
-    // item is left over for it. One that holds or helps an item works on, though its claim stands.
-    const rests = (name: string) => !(boardView?.holds(name) ?? false) && ((board?.stands(name) ?? false) || (boardView !== null && boardView.wanted() <= 0));
+    // Who rests is the routing's choice; the view only changes what a seat is shown. A seat whose claim stands rests until
+    // named. Under board routing, one that holds or helps an item works on though its claim stands, and one that holds and
+    // helps nothing rests while no open item is left over for it.
+    const byBoard = messageRouting === "board" ? boardView : null;
+    const rests = (name: string) => !(byBoard?.holds(name) ?? false) && ((board?.stands(name) ?? false) || (byBoard !== null && byBoard.wanted() <= 0));
     const roomLog = view ? new RoomLog(join(input.out, "room.ndjson")) : null;
     let following = Promise.resolve();
     /**

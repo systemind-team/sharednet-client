@@ -8,9 +8,9 @@
  *
  * A wake starts with the board: the counts, the reader's items and who else writes their files, what changed since its
  * last wake, items nobody holds, stalled items, free seats, writes no item covers, and the posts it was not handed,
- * counted by item. `concerns` is what `--message-routing board` hands a seat: posts about the items it holds, and its
- * holder's posts to a helper. `wanted` is how many open items no free seat is in a turn for: while there are none, a
- * seat with nothing of its own rests. The whole board is `board.json` and `board.md` in the run's `live/` directory,
+ * counted by item. The view only shows: who wakes is the routing's choice. `concerns` is what `--message-routing board` hands
+ * a seat: posts about the items it holds, and its holder's posts to a helper. `wanted` is how many open items no free seat is
+ * in a turn for: under board routing, while there are none, a seat with nothing of its own rests. The whole board is `board.json` and `board.md` in the run's `live/` directory,
  * which every seat mounts read-only; a seat's own `sharednet` reads it there.
  */
 import { projectTasks, readTaskAct, taskKey, type Task } from "../board-controls.ts";
@@ -18,7 +18,7 @@ import { RUNNER_VIEW_DIR, RunnerView, excerpt, filesWritten, list, minutes, type
 
 export const BOARD_JSON = `${RUNNER_VIEW_DIR}/board.json`;
 export const BOARD_MD = `${RUNNER_VIEW_DIR}/board.md`;
-export const BOARD_VIEW_HELP = `Each time you are woken, the message starts with the board as the runner keeps it from every agent's tool calls and the task acts: who holds or helps which item, for how long, which files were written for it, what changed since your last turn, what nobody holds and who is free. Posts about your items come in full; the others are counted by item, and \`sharednet read\` shows them. Items have numbers, such as T12: \`sharednet task join 12\` to work on one someone holds, \`sharednet task note 12 "<where it stands>"\` to update yours, and T12 in a post to reach whoever holds it. With no item of your own and none open, you rest until someone names you. The whole board is in ${BOARD_MD}.`;
+export const BOARD_VIEW_HELP = `Each time you are woken, the message starts with the board as the runner keeps it from every agent's tool calls and the task acts: who holds or helps which item, for how long, which files were written for it, what changed since your last turn, what nobody holds and who is free. Posts not handed to you are counted by item, and \`sharednet read\` shows them. Items have numbers, such as T12: \`sharednet task join 12\` to work on one someone holds, \`sharednet task note 12 "<where it stands>"\` to update yours. The whole board is in ${BOARD_MD}.`;
 
 /** An item that has not moved for this long is stalled; a seat that wrote without an item this recently is working. */
 const STALL_MS = 15 * 60_000;
