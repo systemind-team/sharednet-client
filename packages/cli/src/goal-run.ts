@@ -629,7 +629,7 @@ export function roomRules(input: { seat: AgentSpec; seats: readonly AgentSpec[];
       "Messages mentioning known teammates wake only those teammates. No mention, @all, or unknown-only names broadcast. Explicit board reads still show all messages. Use exact teammate names from the roster.",
       "Do not run `sharednet wait` or `sharednet watch`: end your turn when waiting; the runner supplies messages routed to you.",
     ] : input.messageRouting === "board" ? [
-      "A message wakes the teammates it names with @name, and whoever holds or helps an item it names by number (T12) or by one of its files. Any other message, @all among them, wakes nobody: it stays on the board, and your next wake counts it.",
+      "A message wakes the teammates it names with @name, and whoever holds an item it names by number (T12) or by one of its files; a holder's messages also wake those helping. Any other message, @all among them, wakes nobody: it stays on the board, and your next wake counts it.",
       "Do not run `sharednet wait` or `sharednet watch`: end your turn when waiting; the runner supplies what is addressed to you.",
     ] : input.messageRouting === "mentions-only" ? [
       "A message wakes only the teammates it names with @name, using the exact names from the roster; @all wakes everyone. A message that names nobody wakes nobody: it stays on the board for whoever reads it. When someone else must act on what you say, name them, or nobody will.",
@@ -1546,8 +1546,9 @@ export async function runGoal(
     const viewOptions = { now: () => dependencies.now().getTime(), isClaim, ...(board ? { stands: (name: string) => board.stands(name) } : {}), roster: modules.roster ?? "names", workspaces: [CONTAINER_WORKSPACE, ...aliases] };
     const boardView = live && modules.activityView === "board" ? new BoardView(records, viewOptions) : null;
     const view = boardView ?? (live ? new RunnerView(records, viewOptions) : null);
-    // --activity-view=board: a seat that holds or helps an item works on, though its claim stands.
-    const rests = (name: string) => (board?.stands(name) ?? false) && !(boardView?.holds(name) ?? false);
+    // A seat that holds or helps nothing rests until named: while its claim stands and, with the board view, while no open
+    // item is left over for it. One that holds or helps an item works on, though its claim stands.
+    const rests = (name: string) => !(boardView?.holds(name) ?? false) && ((board?.stands(name) ?? false) || (boardView !== null && boardView.wanted() <= 0));
     const roomLog = view ? new RoomLog(join(input.out, "room.ndjson")) : null;
     let following = Promise.resolve();
     /**
@@ -1678,7 +1679,7 @@ export async function runGoal(
             heldFrom ??= raw.from;
             heldSaid += raw.messages.length - named.length;
             if (boardView) passed.push(...wake.messages.filter((message) => !named.includes(message) && !isTaskMessage(message.content)), ...unreached(raw, wake));
-            await appendFile(join(input.out, "routing.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), seat: seat.name, wake_id: raw.wake_id, from: raw.from, through: raw.through, delivered: named.map((message) => message.sequence), model_wake: named.length > 0, claim_stands: true })}\n`);
+            await appendFile(join(input.out, "routing.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), seat: seat.name, wake_id: raw.wake_id, from: raw.from, through: raw.through, delivered: named.map((message) => message.sequence), model_wake: named.length > 0, claim_stands: board?.stands(seat.name) ?? false })}\n`);
             if (named.length > 0) {
               wake = { ...wake, from: heldFrom, messages: named };
               break;
@@ -1689,14 +1690,17 @@ export async function runGoal(
           }
           const delivered = wake.messages.map(message => message.sequence);
           const rested = restUntil !== null && raw.fired.some(label => label.startsWith("after "));
+          const goes = delivered.length > 0 || rested || (messageRouting === "broadcast" && !boardActsAreState && modules.topology.kind === "all");
+          // Counted as in a turn before anything awaits: the next seat whose rest ends sees one open item fewer.
+          if (goes) boardView?.wakes(seat.name);
           unrouted += raw.messages.length - delivered.length;
           if (boardView) passed.push(...unreached(raw, wake));
           if (messageRouting !== "broadcast" || boardActsAreState || modules.topology.kind !== "all") await appendFile(join(input.out, "routing.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), seat: seat.name, wake_id: raw.wake_id, from: raw.from, through: raw.through, delivered, skipped: raw.messages.filter(m => !delivered.includes(m.sequence)).map(m => m.sequence), model_wake: delivered.length > 0 || rested, ...(rested ? { rested: true } : {}) })}\n`);
-          if (delivered.length > 0 || rested || (messageRouting === "broadcast" && !boardActsAreState && modules.topology.kind === "all")) break;
+          if (goes) break;
           if (raw.wake_id) await exec(seat, ["sharednet", "ack", raw.wake_id, "--json"]);
         }
         if (ended || !wake) return;
-        const resting = heldFrom !== null ? [restingNote(heldSaid)] : [];
+        const resting = heldFrom !== null && (board?.stands(seat.name) ?? false) ? [restingNote(heldSaid)] : [];
         const context = await wakeContext(seat, wake, passed);
         // The board view's wake starts with the board; the posts handed to the seat follow it.
         const told = [loop === "self" && wake.messages.length === 0 ? restPrompt(wake, unrouted) : wakePrompt(wake, turnPolicy), ...resting];
