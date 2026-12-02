@@ -2509,7 +2509,10 @@ describe("sharednet say and wait", () => {
       expect(quiet.stderr).not.toContain("background command");
     });
 
-    it("leaves an addressed line to the open chat that took the seat while its own wait listens, and takes the chat's acknowledgement as its place", async () => {
+    it.each([
+      ["its wait runs", "running"],
+      ["its wait ended just now: the chat answers what it returned, then runs it again", "ended"],
+    ] as const)("leaves an addressed line to the open chat that took the seat while it listens (%s), and takes the chat's acknowledgement as its place", async (_, wait) => {
       const space = await workspace();
       expect((await run(["join", PASTED_INVITE], space, [joined([message(1, "Welcome")])], LIVE_CHAT)).exitCode).toBe(0);
       const { turns, runTurn } = turnsOf();
@@ -2522,12 +2525,14 @@ describe("sharednet say and wait", () => {
         service.acked_through = 2;
         return true;
       };
-      // The chat's background `sharednet wait` runs throughout (this process stands in for it).
-      const result = await whileListening(getStoragePaths(space.env), ROOM_ID, MEMBER_ID, TEST_PROBE, () => run(["serve", "--json"], space, [
+      // The chat's background `sharednet wait` (this process stands in for it) runs throughout, or has just ended.
+      const serve = () => run(["serve", "--json"], space, [
         page([addressed(2, "@claude-code are you there?")]),
         page([addressed(2, "@claude-code are you there?")]),
         revoked(),
-      ], {}, { service, runTurn, chatOpen }));
+      ], {}, { service, runTurn, chatOpen });
+      const listened = (work: () => Promise<unknown>) => whileListening(getStoragePaths(space.env), ROOM_ID, MEMBER_ID, TEST_PROBE, () => new Date(), work);
+      const result = wait === "running" ? await listened(serve) : (await listened(async () => undefined), await serve());
 
       expect(result.exitCode).toBe(0);
       expect(asked).toEqual([4321]);
@@ -2545,6 +2550,7 @@ describe("sharednet say and wait", () => {
       ["no wait ever ran", null],
       ["its wait was killed and left its mark", { pid: 2 ** 30, start_identity: `test-start-${2 ** 30}` }],
       ["its wait's pid now belongs to another process", { pid: process.pid, start_identity: "test-start-gone" }],
+      ["its wait ended longer ago than the chat takes to run it again", { pid: process.pid, start_identity: `test-start-${process.pid}`, ended_at: new Date(Date.now() - 11 * 60_000).toISOString() }],
     ])("answers from a fork of the session when the open chat has no wait running (%s), so the line reaches someone", async (_, staleMark) => {
       const space = await workspace();
       expect((await run(["join", PASTED_INVITE], space, [joined([message(1, "Welcome")])], LIVE_CHAT)).exitCode).toBe(0);
@@ -2565,7 +2571,7 @@ describe("sharednet say and wait", () => {
       expect(result.acks).toEqual([2]);
     });
 
-    it("marks the seat as listened to while a wait that runs no command is running, and only then", async () => {
+    it("marks the seat as listened to while a wait that runs no command is running, and when it ended", async () => {
       const space = await workspace();
       expect((await run(["join", PASTED_INVITE], space, [joined([message(1, "Welcome")])], LIVE_CHAT)).exitCode).toBe(0);
       const mark = join(getStoragePaths(space.env).roomsDir, ROOM_ID, `${MEMBER_ID}.listening.json`);
@@ -2581,7 +2587,7 @@ describe("sharednet say and wait", () => {
       };
       expect((await run(["wait", "--on", "mention", "--as", MEMBER_ID, "--json"], space, [roomState("open"), asked, page([ask])])).exitCode).toBe(0);
       expect(during).toEqual({ pid: process.pid, start_identity: `test-start-${process.pid}` });
-      expect(await marked()).toBeNull();
+      expect(await marked()).toEqual({ pid: process.pid, start_identity: `test-start-${process.pid}`, ended_at: expect.any(String) });
     });
 
     it("resumes the session as usual once the chat that took the seat has closed", async () => {

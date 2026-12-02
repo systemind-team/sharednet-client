@@ -1082,7 +1082,7 @@ async function wakeAfterJoin(
     // An open session that nothing can reach from outside listens itself: Claude Code calls the chat
     // back when a background command ends.
     dependencies.stderr?.(
-      `While this chat is open, it hears ${address} itself: run \`${listen}\` as a background command, answer what it returns with \`sharednet say … --as ${seat.member_id}\`, then run it again. While no wait runs, the wake service answers from a fork of this session; once the chat is closed, it resumes the session itself.\n`,
+      `While this chat is open, it hears ${address} itself: run \`${listen}\` as a background command, answer what it returns with \`sharednet say … --as ${seat.member_id}\`, then run it again. When no wait has run for 10 minutes, the wake service answers from a fork of this session; once the chat is closed, it resumes the session itself.\n`,
     );
   }
   return { driver: wake.driver, session: wake.session, address, service, ...(pid ? { pid } : {}), ...(listen !== null ? { live_chat: true, listen } : {}) };
@@ -2237,7 +2237,7 @@ async function wait(args: string[], dependencies: GuestDependencies): Promise<un
   // While it runs, serve leaves the seat's lines to it (whileListening).
   const seat = parsed.options.has("run") ? null : await localSeat(dependencies, stringOption(parsed, "as")).catch(() => null);
   if (seat === null) return waitFor(parsed, dependencies);
-  return whileListening(seat.paths, seat.state.room_id, seat.state.member_id, dependencies.processProbe ?? systemProcessProbe, () => waitFor(parsed, dependencies));
+  return whileListening(seat.paths, seat.state.room_id, seat.state.member_id, dependencies.processProbe ?? systemProcessProbe, dependencies.now, () => waitFor(parsed, dependencies));
 }
 
 async function waitFor(parsed: ParsedGuestArguments, dependencies: GuestDependencies): Promise<unknown> {
@@ -3580,7 +3580,7 @@ async function serve(args: string[], dependencies: GuestDependencies): Promise<u
           ),
           () => plugin.deliver(currentWake, { ...about, prompt, livePrompt: livePrompt(about) }, {
             env: { ...dependencies.env, ...replyEnv(seat.room_id, askedIn(said)?.id) }, run: drive, chatOpen: open, timeoutMs,
-            listening: () => seatListening(paths, seat.room_id, seat.member_id, probe),
+            listening: () => seatListening(paths, seat.room_id, seat.member_id, probe, dependencies.now()),
           }),
         );
         return { state: "delivered", delivery, pluginLabel: plugin.label, started, timeoutMs };
@@ -3878,31 +3878,39 @@ async function writeServeCursor(paths: ReturnType<typeof getStoragePaths>, roomI
 type HandedWake = { from: number; through: number; addressed: number[]; handed_at: string };
 
 /**
- * A seat's own `sharednet wait` that runs no command is a chat listening for itself. While it runs it
- * keeps <rooms>/<room>/<member>.listening.json with its pid and start identity, and removes it when
- * it ends. serve leaves a line to an open chat only while that file names a live wait: a chat's
- * process alone does not say it listens, since the Claude desktop app keeps every loaded session's
- * process, idle or not (2026-12-02).
+ * A seat's own `sharednet wait` that runs no command is a chat listening for itself. It keeps
+ * <rooms>/<room>/<member>.listening.json: its pid and start identity while it runs, and when it
+ * ended once it has. serve leaves a line to an open chat only while that file names a live wait, or
+ * one that ended less than LISTEN_GRACE_MS ago: the chat answers what its wait returned, then runs it
+ * again, and a line that came between is the next wait's. A chat's process alone does not say it
+ * listens, since the Claude desktop app keeps every loaded session's process, idle or not (2026-12-02).
  */
+const LISTEN_GRACE_MS = 10 * 60_000;
+
 function listeningPath(paths: ReturnType<typeof getStoragePaths>, roomId: string, memberId: string): string {
   return joinPath(paths.roomsDir, roomId, `${memberId}.listening.json`);
 }
 
-export async function whileListening<T>(paths: ReturnType<typeof getStoragePaths>, roomId: string, memberId: string, probe: ProcessProbe, work: () => Promise<T>): Promise<T> {
+export async function whileListening<T>(paths: ReturnType<typeof getStoragePaths>, roomId: string, memberId: string, probe: ProcessProbe, now: () => Date, work: () => Promise<T>): Promise<T> {
   const target = listeningPath(paths, roomId, memberId);
-  const mark = JSON.stringify({ pid: process.pid, start_identity: probe.supported ? probe.identity(process.pid) : null });
+  const running = { pid: process.pid, start_identity: probe.supported ? probe.identity(process.pid) : null };
+  const mark = JSON.stringify(running);
   await writeFile(target, `${mark}\n`, { mode: 0o600 });
   try {
     return await work();
   } finally {
     // A later wait for the same seat may have written its own mark since; that one stays.
-    if ((await readFile(target, "utf8").catch(() => "")).trim() === mark) await rm(target, { force: true });
+    if ((await readFile(target, "utf8").catch(() => "")).trim() === mark) {
+      await writeFile(target, `${JSON.stringify({ ...running, ended_at: now().toISOString() })}\n`, { mode: 0o600 });
+    }
   }
 }
 
-async function seatListening(paths: ReturnType<typeof getStoragePaths>, roomId: string, memberId: string, probe: ProcessProbe): Promise<boolean> {
+async function seatListening(paths: ReturnType<typeof getStoragePaths>, roomId: string, memberId: string, probe: ProcessProbe, now: Date): Promise<boolean> {
   try {
-    const mark = JSON.parse(await readFile(listeningPath(paths, roomId, memberId), "utf8")) as { pid?: unknown; start_identity?: unknown };
+    const mark = JSON.parse(await readFile(listeningPath(paths, roomId, memberId), "utf8")) as { pid?: unknown; start_identity?: unknown; ended_at?: unknown };
+    if (typeof mark.ended_at === "string") return now.getTime() - Date.parse(mark.ended_at) < LISTEN_GRACE_MS;
+    // No end written: running, or killed before it could say so.
     if (typeof mark.pid !== "number" || !probe.alive(mark.pid)) return false;
     return mark.start_identity === null || probe.identity(mark.pid) === mark.start_identity;
   } catch {
