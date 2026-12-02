@@ -9,13 +9,25 @@ import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { runCli } from "./cli.ts";
-import type { CommandRunner } from "./guest.ts";
+import { whileListening, type CommandRunner } from "./guest.ts";
 import { processAlive, systemProcessProbe, type ProcessProbe } from "./process-identity.ts";
 import { ServiceControl, type ServiceState, type WakeServiceControl } from "./serve-service.ts";
 import { getStoragePaths, writeRoomCredential, writeSession } from "./storage.ts";
 import type { CheckOptions, CheckResult, CheckStep, SeatWake, TurnRunner, TurnSpec } from "./wake-driver.ts";
 
 const cleanup: string[] = [];
+
+/**
+ * Lock holders and listening waits: whether a pid is alive is real; start identities are stand-ins,
+ * and only this process and its parent (the test runner standing in for a listener) read as a
+ * sharednet serve.
+ */
+const TEST_PROBE: ProcessProbe = {
+  supported: true,
+  alive: (pid) => processAlive(pid),
+  identity: (pid) => `test-start-${pid}`,
+  argv: (pid) => (pid === process.pid || pid === process.ppid ? "node /opt/sharednet/bin/sharednet.js serve" : null),
+};
 
 afterEach(async () => {
   const { rm } = await import("node:fs/promises");
@@ -191,14 +203,7 @@ async function run(
     },
     // The wake programs are stand-ins here; a test that is about the check passes its own.
     checkWake: async () => ({ ok: true, message: "stand-in" }),
-    // Lock holders: whether a pid is alive is real; start identities are stand-ins, and only this
-    // process and its parent (the test runner standing in for a listener) read as a sharednet serve.
-    processProbe: {
-      supported: true,
-      alive: (pid) => processAlive(pid),
-      identity: (pid) => `test-start-${pid}`,
-      argv: (pid) => (pid === process.pid || pid === process.ppid ? "node /opt/sharednet/bin/sharednet.js serve" : null),
-    },
+    processProbe: TEST_PROBE,
     ...(dependencyOverrides as Parameters<typeof runCli>[1]),
   });
   return { exitCode, stdout: stdout.join(""), stderr: stderr.join(""), requests, acks, heartbeats, service };
@@ -2504,7 +2509,7 @@ describe("sharednet say and wait", () => {
       expect(quiet.stderr).not.toContain("background command");
     });
 
-    it("leaves an addressed line to the open chat that took the seat, and takes the chat's acknowledgement as its place", async () => {
+    it("leaves an addressed line to the open chat that took the seat while its own wait listens, and takes the chat's acknowledgement as its place", async () => {
       const space = await workspace();
       expect((await run(["join", PASTED_INVITE], space, [joined([message(1, "Welcome")])], LIVE_CHAT)).exitCode).toBe(0);
       const { turns, runTurn } = turnsOf();
@@ -2517,11 +2522,12 @@ describe("sharednet say and wait", () => {
         service.acked_through = 2;
         return true;
       };
-      const result = await run(["serve", "--json"], space, [
+      // The chat's background `sharednet wait` runs throughout (this process stands in for it).
+      const result = await whileListening(getStoragePaths(space.env), ROOM_ID, MEMBER_ID, TEST_PROBE, () => run(["serve", "--json"], space, [
         page([addressed(2, "@claude-code are you there?")]),
         page([addressed(2, "@claude-code are you there?")]),
         revoked(),
-      ], {}, { service, runTurn, chatOpen });
+      ], {}, { service, runTurn, chatOpen }));
 
       expect(result.exitCode).toBe(0);
       expect(asked).toEqual([4321]);
@@ -2533,6 +2539,49 @@ describe("sharednet say and wait", () => {
       expect(result.stderr).toContain("addressed while its Claude Code chat is open (pid 4321); leaving #2..#2 to it");
       // The next look starts after what the chat handled.
       expect(new URL(result.requests[2]!.url).searchParams.get("after")).toBe("2");
+    });
+
+    it.each([
+      ["no wait ever ran", null],
+      ["its wait was killed and left its mark", { pid: 2 ** 30, start_identity: `test-start-${2 ** 30}` }],
+      ["its wait's pid now belongs to another process", { pid: process.pid, start_identity: "test-start-gone" }],
+    ])("answers from a fork of the session when the open chat has no wait running (%s), so the line reaches someone", async (_, staleMark) => {
+      const space = await workspace();
+      expect((await run(["join", PASTED_INVITE], space, [joined([message(1, "Welcome")])], LIVE_CHAT)).exitCode).toBe(0);
+      if (staleMark) await writeFile(join(getStoragePaths(space.env).roomsDir, ROOM_ID, `${MEMBER_ID}.listening.json`), JSON.stringify(staleMark));
+      const { turns, runTurn } = turnsOf({ stdout: JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "@host here." }) });
+      const service = { delivered_through: 1, acked_through: 1 };
+      // The Claude desktop app keeps a loaded session's process whether or not the chat listens.
+      const result = await run(["serve", "--json"], space, [
+        page([addressed(2, "@claude-code are you there?")]),
+        page([addressed(2, "@claude-code are you there?")]),
+        { status: 201, body: { message: own(3, "@host here.") } },
+        revoked(),
+      ], {}, { service, runTurn, chatOpen: () => true });
+
+      expect(result.exitCode).toBe(0);
+      expect([turns[0]!.command, ...turns[0]!.args]).toEqual(["claude", "-p", "--resume", "claude-session-stays-local", "--fork-session", "--output-format", "json"]);
+      expect(JSON.parse(String(result.requests[2]!.init.body))).toEqual({ content: "@host here.", reply_to_message_id: "msg_0000000002" });
+      expect(result.acks).toEqual([2]);
+    });
+
+    it("marks the seat as listened to while a wait that runs no command is running, and only then", async () => {
+      const space = await workspace();
+      expect((await run(["join", PASTED_INVITE], space, [joined([message(1, "Welcome")])], LIVE_CHAT)).exitCode).toBe(0);
+      const mark = join(getStoragePaths(space.env).roomsDir, ROOM_ID, `${MEMBER_ID}.listening.json`);
+      const marked = async () => readFile(mark, "utf8").then((text) => JSON.parse(text) as unknown, () => null);
+      let during: unknown = null;
+      let looked: Promise<void> = Promise.resolve();
+      const ask = { ...message(2, "@claude-code there?"), mentions: [MEMBER_ID] } as ReturnType<typeof message>;
+      // The service answers the wait only once the mark has been read, while the wait still runs.
+      const asked = {
+        ...page([ask]),
+        entered: () => void (looked = marked().then((value) => void (during = value))),
+        get wait() { return looked; },
+      };
+      expect((await run(["wait", "--on", "mention", "--as", MEMBER_ID, "--json"], space, [roomState("open"), asked, page([ask])])).exitCode).toBe(0);
+      expect(during).toEqual({ pid: process.pid, start_identity: `test-start-${process.pid}` });
+      expect(await marked()).toBeNull();
     });
 
     it("resumes the session as usual once the chat that took the seat has closed", async () => {

@@ -39,6 +39,7 @@ function scripted(...answers: Array<Partial<TurnOutcome>>) {
     env: { PATH: "" },
     timeoutMs: 60_000,
     chatOpen: () => false,
+    listening: async () => false,
     run: async (spec) => {
       ran.push(spec);
       const answer = answers.shift() ?? {};

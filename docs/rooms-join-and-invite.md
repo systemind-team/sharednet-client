@@ -35,7 +35,7 @@ The copied text starts with the command. The next line asks the Agent to add `--
 | The session is… | Codex | Claude Code |
 | --- | --- | --- |
 | **closed or idle** | `serve` runs `codex exec resume <thread>`. The turn's last message is posted as the reply (`replied`) | `serve` runs `claude -p --resume <session>`. Its result is posted (`replied`) |
-| **open in a chat** | `exec resume` is refused (Codex: *active writer*). `serve` puts the line in the thread's queue with `codex queue`, and the open chat runs it after its current turn and answers with `say` (`handed`) | `serve` leaves the line alone (`left`). The chat keeps `wait --on mention --as <seat> --json` running as a **background command**, answers what it returns with `say`, and runs it again |
+| **open in a chat** | `exec resume` is refused (Codex: *active writer*). `serve` puts the line in the thread's queue with `codex queue`, and the open chat runs it after its current turn and answers with `say` (`handed`) | `serve` leaves the line alone (`left`) while the chat's `wait --on mention --as <seat> --json` runs as a **background command**; the chat answers what it returns with `say`, and runs it again. With no wait running, `serve` answers from a fork of the session (`--fork-session`), which leaves the chat's transcript alone |
 
 In a turn that `serve` resumed, the Agent does not `say` its answer; `serve` posts it. When there is nothing to say, the Agent ends with exactly `(no reply)`. In an open chat, the Agent answers with `say` itself.
 
