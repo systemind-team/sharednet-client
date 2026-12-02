@@ -128,7 +128,13 @@ describe("the board view", () => {
     expect(view.concerns("codex-1", post("codex-3", "(src/parser.ts.) and src/parser.ts:12"))).toBe(true);
     expect(view.concerns("codex-2", post("codex-3", "T1 is still red"))).toBe(false);
     view.room(act("codex-3", "join", "Parser"));
+    view.room(act("codex-4", "join", "Parser"));
     expect(view.concerns("codex-1", post("codex-3", "anything at all"))).toBe(true);
+    // A helper hears the holder; what reaches the holder does not also reach every other helper.
+    expect(view.concerns("codex-3", post("codex-1", "anything at all"))).toBe(true);
+    expect(view.concerns("codex-3", post("codex-4", "T1 checked again"))).toBe(false);
+    expect(view.concerns("codex-3", post("codex-2", "src/parser.ts:12 breaks"))).toBe(false);
+    view.room(act("codex-4", "release", "Parser"));
     expect(view.digest("codex-4", [post("codex-3", "T1 is red"), post("codex-1", "@all lexer next"), post("codex-2", "T2: done soon")]))
       .toContain("Posts not handed to you: 3 (T1: 1, no item: 1, T2: 1); `sharednet read` shows them.\n- codex-1 to all: \"@all lexer next\"");
   });
@@ -163,6 +169,27 @@ describe("the seat's side", () => {
     // The writer hears it too, first: the file it wrote is another item's.
     const codex2 = boardNews(state, "codex-2", null);
     expect(boardNews(later, "codex-2", codex2.seen).news).toEqual(["you wrote src/parser.ts, a file of T1 \"Fix the parser in src/parser.ts\" (codex-1 holds it, 1 helping)"]);
+  });
+});
+
+describe("open items and free seats", () => {
+  it("counts the open items no free seat in a turn is on, a woken seat at once", () => {
+    const clock = { now: Date.parse(AT) };
+    const view = board(4, clock);
+    view.room(act("codex-1", "add", "Parser"));
+    view.room(act("codex-1", "add", "Lexer"));
+    expect(view.wanted()).toBe(2);
+    view.turn("codex-1", true);
+    view.room(act("codex-1", "claim", "Parser"));
+    expect(view.wanted()).toBe(1);   // codex-1 is in a turn but holds Parser: not looking
+    view.turn("codex-2", true);
+    expect(view.wanted()).toBe(0);   // codex-2 is in a turn with nothing: Lexer has someone who may take it
+    view.wakes("codex-3");
+    expect(view.wanted()).toBe(-1);
+    view.turn("codex-3", true);
+    view.turn("codex-3", false);
+    view.turn("codex-2", false);
+    expect(view.wanted()).toBe(1);
   });
 });
 
@@ -213,6 +240,7 @@ describe("goal run with the board view and board routing", () => {
         options.onLine?.(JSON.stringify({ type: "thread.started", thread_id: `thread-${name}` }));
         if (name === "codex-1" && turn === 1) {
           add("codex-1", taskMessage("claim", "Fix the parser"));
+          add("codex-1", taskMessage("add", "Lexer"));   // open: what codex-2's rest ends for
           await seenThrough(lines.length + 1);
           options.onLine?.(write("/workspace/src/parser.ts"));
           add("codex-1", "@all parser half done");
@@ -226,8 +254,8 @@ describe("goal run with the board view and board routing", () => {
       }
       if (exec[0] === "sharednet" && exec[1] === "wait") {
         if (name === "codex-2" && next(`wait ${name}`) === 1) {
-          await seenThrough(4);
-          return { code: 0, stdout: JSON.stringify({ wake_id: "wk_c2", fired: ["after 118s"], from: 1, through: 4, events: [], messages: lines.slice(0, 3) }), stderr: "" };
+          await seenThrough(5);
+          return { code: 0, stdout: JSON.stringify({ wake_id: "wk_c2", fired: ["after 118s"], from: 1, through: 5, events: [], messages: lines.slice(0, 4) }), stderr: "" };
         }
         await new Promise<void>((resolve) => parked.push(resolve));
         return { code: 137, stdout: "", stderr: "" };
@@ -269,7 +297,65 @@ describe("goal run with the board view and board routing", () => {
     expect(wake).toContain("- codex-1 to all: \"@all parser half done\"");
     expect(wake.indexOf("The board")).toBeLessThan(wake.indexOf("Your rest is over."));
     const written = JSON.parse(await readFile(join(out, "live", "board.json"), "utf8")) as BoardState;
-    expect(written.items).toEqual([expect.objectContaining({ id: 1, title: "Fix the parser", holder: "codex-1", files: [expect.objectContaining({ path: "src/parser.ts" })] })]);
+    expect(written.items).toEqual([expect.objectContaining({ id: 1, title: "Fix the parser", holder: "codex-1", files: [expect.objectContaining({ path: "src/parser.ts" })] }), expect.objectContaining({ id: 2, title: "Lexer", holder: null })]);
     expect(await readFile(join(out, "live", "board.md"), "utf8")).toContain("T1 \"Fix the parser\"");
+  });
+
+  it("wakes one free seat for one open item, though two rests end together", async () => {
+    const out = await temporary();
+    const workspace = await temporary();
+    const seats = parseAgents(["codex", "codex", "codex"]);
+    const lines: RoomLine[] = [];
+    const add = (name: string, content: string) => lines.push({ sequence: lines.length + 2, content, sender: { member_id: member(name), name }, sender_instance_id: member(name), created_at: AT });
+    const parked: Array<() => void> = [];
+    const turns = new Map<string, number>(), waits = new Map<string, number>();
+    const bump = (map: Map<string, number>, key: string) => { map.set(key, (map.get(key) ?? 0) + 1); return map.get(key)!; };
+    // Both rests end once the board shows the open item, in the same tick: only the first may take it.
+    const onBoard = (async () => { while (!(await readFile(join(out, "live", "board.json"), "utf8").catch(() => "")).includes("Lexer")) await new Promise((resolve) => setTimeout(resolve, 1)); })();
+    const docker: DockerRunner = async (args, options = {}) => {
+      const name = seats.find((seat) => args.includes(containerName(ROOM, seat.name)))?.name ?? null;
+      const at = args.findIndex((arg) => arg.startsWith(containerName(ROOM)));
+      const exec = args[0] === "exec" && at !== -1 ? args.slice(at + 1) : [];
+      if (args[0] === "stop") for (const go of parked.splice(0)) go();
+      if (exec[0] === "sharednet" && exec[1] === "join") return { code: 0, stdout: JSON.stringify({ member_id: member(name!) }), stderr: "" };
+      if (exec.includes("codex")) {
+        options.onLine?.(JSON.stringify({ type: "thread.started", thread_id: `thread-${name}` }));
+        const turn = bump(turns, name!);
+        if (turn === 1 && name === "codex-1") { add("codex-1", taskMessage("claim", "Parser")); add("codex-1", taskMessage("add", "Lexer")); }
+        if (turn === 2) add(name!, "DONE: lexer");   // ends the Goal
+        options.onLine?.(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 10 } }));
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      if (exec[0] === "sharednet" && exec[1] === "wait") {
+        if (name !== "codex-1" && bump(waits, name!) === 1) {
+          await onBoard;
+          return { code: 0, stdout: JSON.stringify({ wake_id: `wk_${name}`, fired: ["after 118s"], from: 1, through: 3, events: [], messages: [] }), stderr: "" };
+        }
+        await new Promise<void>((resolve) => parked.push(resolve));
+        return { code: 137, stdout: "", stderr: "" };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const goal = { message_id: "msg_goal000001", sequence: 1, until: ["said /^DONE\\b/", "after 2h"], started_at: AT, ended_by: null };
+    const client = {
+      async request(method: string, path: string, _token: string, body?: unknown) {
+        if (method === "GET" && path === `/rooms/${ROOM}`) return { room: { id: ROOM, type: "board", state: "open", goal }, memberships: [] };
+        if (method === "GET" && path.startsWith(`/rooms/${ROOM}/wait?`)) {
+          const after = Number(/after=(\d+)/.exec(path)![1]);
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          return { items: lines.filter((line) => line.sequence > after) };
+        }
+        if (method === "POST" && path === `/rooms/${ROOM}/close`) return { room: { state: "closed", goal: { ...goal, ended_by: { ...(body as object), at: AT } } } };
+        return {};
+      },
+    } as unknown as ApiClient;
+    let tick = Date.parse(AT);
+    await runGoal(client, "sni_owner-seat", "snk_owner", {
+      plan: { image: DEFAULT_IMAGE, agents: seats, workspace, cli: { root: "/opt/cli", entry: "src/main.ts" }, codexAuth: { kind: "api-key" }, claudeAuth: null },
+      roomId: ROOM, inviteToken: "rit_invite", goal: "Find and fix the bugs.", goalSequence: 1, until: goal.until, baseUrl: "http://127.0.0.1:3117", out, checkEveryMs: 60_000, quietChecks: true,
+      loop: "self", restMs: 120_000, messageRouting: "board", modules: { ...DEFAULT_MODULES, activityView: "board", taskBoard: "open" },
+    }, { docker, now: () => new Date((tick += 1_000)), sleep: () => new Promise((resolve) => setImmediate(resolve)) });
+
+    expect((turns.get("codex-2") ?? 0) + (turns.get("codex-3") ?? 0)).toBe(3);   // a first turn each, and one more between them
   });
 });

@@ -8,16 +8,17 @@
  *
  * A wake starts with the board: the counts, the reader's items and who else writes their files, what changed since its
  * last wake, items nobody holds, stalled items, free seats, writes no item covers, and the posts it was not handed,
- * counted by item. `concerns` is what `--message-routing board` hands a seat: posts about its items. The whole board is
- * `board.json` and `board.md` in the run's `live/` directory, which every seat mounts read-only; a seat's own `sharednet`
- * reads it there.
+ * counted by item. `concerns` is what `--message-routing board` hands a seat: posts about the items it holds, and its
+ * holder's posts to a helper. `wanted` is how many open items no free seat is in a turn for: while there are none, a
+ * seat with nothing of its own rests. The whole board is `board.json` and `board.md` in the run's `live/` directory,
+ * which every seat mounts read-only; a seat's own `sharednet` reads it there.
  */
 import { projectTasks, readTaskAct, taskKey, type Task } from "../board-controls.ts";
 import { RUNNER_VIEW_DIR, RunnerView, excerpt, filesWritten, list, minutes, type RoomLine } from "./runner-view.ts";
 
 export const BOARD_JSON = `${RUNNER_VIEW_DIR}/board.json`;
 export const BOARD_MD = `${RUNNER_VIEW_DIR}/board.md`;
-export const BOARD_VIEW_HELP = `Each time you are woken, the message starts with the board as the runner keeps it from every agent's tool calls and the task acts: who holds or helps which item, for how long, which files were written for it, what changed since your last turn, what nobody holds and who is free. Posts about your items come in full; the others are counted by item, and \`sharednet read\` shows them. Items have numbers, such as T12: \`sharednet task join 12\` to work on one someone holds, \`sharednet task note 12 "<where it stands>"\` to update yours, and T12 in a post to reach whoever is on it. The whole board is in ${BOARD_MD}.`;
+export const BOARD_VIEW_HELP = `Each time you are woken, the message starts with the board as the runner keeps it from every agent's tool calls and the task acts: who holds or helps which item, for how long, which files were written for it, what changed since your last turn, what nobody holds and who is free. Posts about your items come in full; the others are counted by item, and \`sharednet read\` shows them. Items have numbers, such as T12: \`sharednet task join 12\` to work on one someone holds, \`sharednet task note 12 "<where it stands>"\` to update yours, and T12 in a post to reach whoever holds it. With no item of your own and none open, you rest until someone names you. The whole board is in ${BOARD_MD}.`;
 
 /** An item that has not moved for this long is stalled; a seat that wrote without an item this recently is working. */
 const STALL_MS = 15 * 60_000;
@@ -44,6 +45,8 @@ export class BoardView extends RunnerView {
   private readonly loose = new Map<string, Array<{ at: number; path: string }>>();
   /** What each seat's last digest showed of every item: what its next one says has changed. */
   private readonly seen = new Map<string, Map<number, BoardItem>>();
+  /** Seats the runner has woken that the view has not yet seen start a turn: they count as in one. */
+  private readonly going = new Set<string>();
   private projected: { acts: number; tasks: Task[] } = { acts: -1, tasks: [] };
 
   override harness(seat: string, line: string): void {
@@ -57,6 +60,23 @@ export class BoardView extends RunnerView {
       if (key) this.itemOf(key).files.set(path, { at, seat });
       else this.loose.set(seat, [...(this.loose.get(seat) ?? []).filter((write) => at - write.at < STALL_MS), { at, path }]);
     }
+  }
+
+  override turn(seat: string, running: boolean): void {
+    super.turn(seat, running);
+    this.going.delete(seat);
+  }
+
+  /** The runner wakes a seat: it counts as in a turn at once, so the next seat's wait sees one open item fewer. */
+  wakes(seat: string): void {
+    this.going.add(seat);
+  }
+
+  /** Open items less the seats in a turn that hold and help nothing: how many more free seats a wake would find work for. */
+  wanted(): number {
+    const tasks = this.tasks(), busy = new Set(tasks.filter((task) => task.status === "claimed").flatMap((task) => this.members(task)));
+    const looking = this.seats.filter(({ name }) => !busy.has(name) && (this.going.has(name) || this.state.get(name)?.turnSince != null)).length;
+    return tasks.filter((task) => task.status === "open").length - looking;
   }
 
   override room(line: RoomLine): void {
@@ -87,11 +107,18 @@ export class BoardView extends RunnerView {
     return this.mine(seat).length > 0;
   }
 
-  /** Whether a post is about one of the seat's items: it names the item's number or one of its files, or comes from someone else on it. */
+  /**
+   * Whether a post is for the seat: about an item it holds (the item's number or one of its files, or from a helper), or
+   * from the holder of an item it helps. A post reaches one holder and a holder's post its helpers, never every helper
+   * every other's: twenty seats on one item would otherwise wake each other twenty times a round.
+   */
   concerns(seat: string, post: Post): boolean {
     const from = this.seatOf(post.sender?.name, post.sender?.member_id);
     const ids = numbersIn(post.content);
-    return this.mine(seat).some((task) => this.about(this.itemOf(task.key), ids, post.content) || (from !== null && from !== seat && this.members(task).includes(from)));
+    return this.mine(seat).some((task) => {
+      if (this.holder(task) !== seat) return from !== null && from === this.holder(task);
+      return this.about(this.itemOf(task.key), ids, post.content) || (from !== null && from !== seat && this.members(task).includes(from));
+    });
   }
 
   override digest(you: string, unshown: readonly Post[] = []): string {

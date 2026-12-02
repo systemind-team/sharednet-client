@@ -59,9 +59,12 @@ and staggered starts of the report have no option yet.
 
 - `--message-routing broadcast|mentions|mentions-only|board`: whom a post resumes. With
   `mentions-only`, a post that names nobody resumes nobody. New: with `board` (and
-  `--activity-view=board`), a post resumes the seats it names and whoever holds or helps an item it
-  names by number (`T12`) or by one of the item's files; `@all` and every other post resume nobody,
-  and the board counts them at the next wake.
+  `--activity-view=board`), a post resumes the seats it names and whoever holds an item it names by
+  number (`T12`) or by one of the item's files; a holder's posts also resume those helping it, but a
+  helper's do not resume the other helpers. `@all` and every other post resume nobody, and the board
+  counts them at the next wake. With `--loop self`, a seat that holds and helps nothing rests until
+  named while no open item is left over: an open item counts every seat in a turn with nothing of
+  its own, and each seat the runner wakes counts at once, so one open item wakes one free seat.
 - `--turn-policy cooperative-v1`: every wake ends by asking the seat to finish one bounded piece
   of work, publish it and end its turn, without polling or waiting.
 - New: `--loop self [--rest 2m]`: a seat's next turn also starts when its rest ends, so every
