@@ -38,6 +38,7 @@ function scripted(...answers: Array<Partial<TurnOutcome>>) {
     env: { PATH: "" },
     timeoutMs: 60_000,
     chatOpen: () => false,
+    listening: async () => false,
     run: async (spec) => {
       ran.push(spec);
       const answer = answers.shift() ?? {};
@@ -121,13 +122,19 @@ describe("the codex plugin", () => {
 describe("the claude-code plugin", () => {
   const wake: SeatWake = { driver: "claude-code", session: "6613", cwd: "/work", command: "claude", live_pid: 4321 };
 
-  it("leaves the wake to the chat while it is open, and runs nothing", async () => {
+  it("leaves the wake to the chat while it is open and its own wait listens, and runs nothing", async () => {
     const { ran, context } = scripted();
     const asked: number[] = [];
-    const delivery = await claudePlugin.deliver(wake, input, { ...context, chatOpen: (pid) => (asked.push(pid), true) });
+    const delivery = await claudePlugin.deliver(wake, input, { ...context, chatOpen: (pid) => (asked.push(pid), true), listening: async () => true });
     expect(delivery).toEqual({ kind: "left", note: "its Claude Code chat is open (pid 4321)" });
     expect(asked).toEqual([4321]);
     expect(ran).toHaveLength(0);
+  });
+
+  it("answers from a fork of the session while the chat is open and nothing listens, leaving the chat's transcript alone", async () => {
+    const { ran, context } = scripted({ stdout: '{"type":"result","is_error":false,"result":"@ann done."}' });
+    expect(await claudePlugin.deliver(wake, input, { ...context, chatOpen: () => true })).toEqual({ kind: "replied", reply: "@ann done." });
+    expect([ran[0]!.command, ...ran[0]!.args]).toEqual(["claude", "-p", "--resume", "6613", "--fork-session", "--output-format", "json"]);
   });
 
   it("resumes the session once the chat has closed, and fails with the harness's own words", async () => {

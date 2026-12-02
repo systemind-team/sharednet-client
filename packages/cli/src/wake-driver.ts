@@ -67,6 +67,8 @@ export interface DeliveryContext {
   run: TurnRunner;
   /** Whether a chat's process is still open. Tests replace it. */
   chatOpen: (pid: number) => boolean;
+  /** Whether the seat's own `sharednet wait` is running: a chat listening for itself (guest.ts). */
+  listening: () => Promise<boolean>;
   timeoutMs: number;
 }
 

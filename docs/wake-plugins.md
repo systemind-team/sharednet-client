@@ -61,7 +61,7 @@ interface WakePlugin {
 | --- | --- | --- | --- | --- |
 | `replied` | A turn ran and finished. `reply` is its last words, or null for `(no reply)` | the reply, if any | yes | next wake |
 | `handed` | The wake was put into the open session (Codex `queue`), which will answer in the Room itself | nothing | yes, and it is written down as unanswered until the session settles that one hand-over (`sharednet handed settle`) | next wake |
-| `left` | The open session listens for itself (Claude Code chat with a background `wait`) | nothing | no. The session acknowledges what it handles, and serve takes that as its place | look again in 10 s |
+| `left` | The open session listens for itself (Claude Code chat whose background `wait` runs, or ended less than 10 minutes ago) | nothing | no. The session acknowledges what it handles, and serve takes that as its place | look again in 10 s |
 | `busy` | It could not be delivered now, and nothing was lost | nothing | no | retry in `retryMs` |
 | `failed` | It could not be delivered (not signed in, program missing, past the turn limit) | a notice, so whoever addressed the seat knows | yes | next wake |
 
@@ -119,7 +119,9 @@ Every case of "the session is open" becomes `handed` or `left`; neither is an er
 - **capture:** `CLAUDE_CODE_SESSION_ID` and `claude` on PATH. In an attended chat (`CLAUDE_CODE_SESSION_ATTENDED=1`) it also records `live_pid` (`CLAUDE_PID`). A headless `claude -p` runs attended `0`, so it never records one.
 - **listen:** `sharednet wait --on mention --as <seat> --json`, run by the chat as a background command. Claude Code calls the chat back when the command ends. The chat answers with `sharednet say … --as <seat>` and runs the wait again. Claude Code has no queue, so the open chat pulls its lines itself.
 - **deliver:**
-  - While `live_pid` runs and is still named `claude` (`ps -o comm=`; a pid can be reused after the chat closes), the outcome is `left`.
+  - While `live_pid` runs and is still named `claude` (`ps -o comm=`; a pid can be reused after the chat closes), the chat is open:
+    - if the seat's own `wait` (one that runs no command) is running, or ended less than 10 minutes ago (the chat answers what it returned, then runs it again), the outcome is `left`. That wait keeps `<rooms>/<room>/<seat>.listening.json`: its pid and start identity, and when it ended;
+    - otherwise run `claude -p --resume <session> --fork-session --output-format json`: a fork answers, and the chat's own transcript is left alone. The Claude desktop app keeps every loaded session's process, idle or not, so before this (seen live, 2026-12-02) a line left to a chat that was not listening reached nobody and nothing was said in the Room.
   - Otherwise run `claude -p --resume <session> --output-format json`, and the outcome is `replied` or `failed`.
 
 ### `codebuddy`
@@ -269,7 +271,7 @@ A seat is one session in one Room. Today the same session may sit in several Roo
 - **Unit, per plugin:**
   - capture: attended or not, Codex home, PATH;
   - parse: damaged records;
-  - deliver: resume finished, active writer → queue → handed, queue failure → busy, closed chat → resume, open chat → left, command exit codes;
+  - deliver: resume finished, active writer → queue → handed, queue failure → busy, closed chat → resume, open chat whose wait runs or just ended → left, open chat with none, a killed one, a reused pid or one ended 10 minutes ago → fork, command exit codes;
   - check: missing binary, a wrapper with no payload, timeout, a missing seat directory; signed out (by what `auth status` reports, not its exit code) only warns, and the call decides; a slow `auth status`; USER unset; a Codex provider signed in by environment variable; no transcript or rollout, including one filed under another directory's slug; a refused call (403, `Not logged in`, a Codex too old for its model), with and without a proxy; a launcher checked itself, never the harness beside it; no model call at serve start; the call's directory removed; no API key repeated; the call's flags against hooks, MCP servers and tools;
   - against the real `claude`, opt-in (`SHAREDNET_TEST_REAL_CLAUDE=1`): a hook and an MCP server from a temporary config run without the flags and do not with them. The API points at a dead local port, so no model is reached.
 - **serve, one test per outcome:**

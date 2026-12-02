@@ -41,7 +41,10 @@ import {
  * appends to the same transcript (checked: one .jsonl, written by both), the open chat never sees the
  * turn, and the two diverge. Claude Code has no queue to reach an open chat, so the chat listens for
  * itself — a background `sharednet wait --on mention`, which Claude Code calls it back from — and the
- * plugin leaves the seat's lines to it. Once the chat has closed, they are resumed as usual.
+ * plugin leaves the seat's lines to it while that wait runs. An open chat with no wait running is
+ * answered from a fork of its session (`--fork-session`), which leaves the chat's transcript alone:
+ * the Claude desktop app keeps every loaded session's process, idle or not, so a line left to a chat
+ * that was not listening reached nobody (2026-12-02). Once the chat has closed, it is resumed as usual.
  *
  * Claude Code exports CLAUDE_CODE_SESSION_ID, which `claude -p --resume` takes; an attended chat has
  * CLAUDE_CODE_SESSION_ATTENDED=1 and its process in CLAUDE_PID, a headless `claude -p` attended 0.
@@ -63,8 +66,8 @@ export function chatOpen(pid: number): boolean {
 }
 
 /** One resumed turn of the seat's session, with the prompt on standard input. */
-export function claudeResume(wake: SeatWake, prompt: string, env: Environment, memberId: string, timeoutMs: number, extraEnv: Record<string, string> = {}): TurnSpec {
-  return { command: wake.command, args: ["-p", "--resume", wake.session!, "--output-format", "json"], cwd: wake.cwd, env: deliveryEnv(env, memberId, extraEnv), input: prompt, timeoutMs };
+export function claudeResume(wake: SeatWake, prompt: string, env: Environment, memberId: string, timeoutMs: number, extraEnv: Record<string, string> = {}, fork = false): TurnSpec {
+  return { command: wake.command, args: ["-p", "--resume", wake.session!, ...(fork ? ["--fork-session"] : []), "--output-format", "json"], cwd: wake.cwd, env: deliveryEnv(env, memberId, extraEnv), input: prompt, timeoutMs };
 }
 
 /**
@@ -74,8 +77,8 @@ export function claudeResume(wake: SeatWake, prompt: string, env: Environment, m
  * config directory), so a harness like that is this function with another program and session path
  * (wake-codebuddy.ts), and a fix to the turn or its parsing is made once, here.
  */
-export async function deliverResumedPrint(label: string, wake: SeatWake, input: WakeInput, context: DeliveryContext, extraEnv: Record<string, string> = {}): Promise<Delivery> {
-  const outcome = await context.run(claudeResume(wake, input.prompt, context.env, input.memberId, context.timeoutMs, extraEnv));
+export async function deliverResumedPrint(label: string, wake: SeatWake, input: WakeInput, context: DeliveryContext, extraEnv: Record<string, string> = {}, fork = false): Promise<Delivery> {
+  const outcome = await context.run(claudeResume(wake, input.prompt, context.env, input.memberId, context.timeoutMs, extraEnv, fork));
   const summary = claudeSummary(outcome.stdout);
   if (summary.ok && outcome.exitCode === 0) return { kind: "replied", reply: summary.said };
   return failedTurn(label, summary.said, outcome, context.timeoutMs);
@@ -244,7 +247,8 @@ export const claudePlugin: WakePlugin = {
   },
   async deliver(wake: SeatWake, input: WakeInput, context: DeliveryContext): Promise<Delivery> {
     if (wake.live_pid !== undefined && context.chatOpen(wake.live_pid)) {
-      return { kind: "left", note: `its Claude Code chat is open (pid ${wake.live_pid})` };
+      if (await context.listening()) return { kind: "left", note: `its Claude Code chat is open (pid ${wake.live_pid})` };
+      return deliverResumedPrint("claude", wake, input, context, {}, true);
     }
     return deliverResumedPrint("claude", wake, input, context);
   },
