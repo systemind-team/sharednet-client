@@ -3974,8 +3974,36 @@ describe("sharednet say and wait", () => {
     expect(result.exitCode).toBe(0);
     expect(JSON.parse(result.stdout).items.map((item: { sequence: number }) => item.sequence)).toEqual([2]);
     expect(result.requests).toHaveLength(3);
-    expect(result.stderr).toContain("the service was unreachable");
+    expect(result.stderr).toContain("the service could not answer (service_unavailable)");
     expect(await cursorOf(space)).toBe(2);
+  });
+
+  it("outlives a function that dies mid-request: its 500 page, which carries no error code, is retried", async () => {
+    // 2026-12-03: an API instance that ran out of memory answered every request it held with
+    // Vercel's own page. The page has no error code, so the sit read it as a refusal and ended;
+    // a goal run's seat waiting on it never woke again.
+    const space = await joinedSpace();
+    const crashed = () => ({ raw: new Response("A server error has occurred\n\nFUNCTION_INVOCATION_FAILED\n", { status: 500, headers: { "content-type": "text/plain" } }) });
+    const result = await run(["wait", "--json"], space, [crashed(), crashed(), page([message(2, "said while it was down")])]);
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout).items.map((item: { sequence: number }) => item.sequence)).toEqual([2]);
+    expect(result.requests).toHaveLength(3);
+    expect(result.stderr).toContain("the service could not answer (api_error)");
+    expect(await cursorOf(space)).toBe(2);
+  });
+
+  it("slows down for a rate limit instead of ending the sit", async () => {
+    const space = await joinedSpace();
+    const result = await run(["wait", "--json"], space, [
+      { status: 429, body: { error: { code: "rate_limited", message: "Too many requests." } } },
+      page([message(2, "after the pause")]),
+    ]);
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout).items.map((item: { sequence: number }) => item.sequence)).toEqual([2]);
+    expect(result.requests).toHaveLength(2);
+    expect(result.stderr).toContain("the service could not answer (rate_limited)");
   });
 
   it("gives up rather than retrying forever, and says how many attempts it made", async () => {
