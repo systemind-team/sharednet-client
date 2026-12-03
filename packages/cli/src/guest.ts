@@ -1441,8 +1441,10 @@ export function waitFiltersFrom(options: Map<string, string | true>): URLSearchP
  * message finally came — the wake was lost, not delayed. Retrying is what makes "it will wake you"
  * true rather than aspirational.
  *
- * Only reaching the service is retried. An answer that says no — a revoked seat, a closed Room —
- * is the service working, and is raised at once rather than hidden behind eight more attempts.
+ * Only a service that could not answer is retried: one out of reach, one that failed on its side
+ * (a 5xx — a function that dies mid-request answers with a page, not an error code), or one
+ * asking for a slower pace. An answer that says no — a revoked seat, a closed Room — is the
+ * service working, and is raised at once rather than hidden behind eight more attempts.
  */
 async function pollThroughBlips<T>(
   poll: () => Promise<T>,
@@ -1454,14 +1456,12 @@ async function pollThroughBlips<T>(
     try {
       return await poll();
     } catch (error) {
-      const code = error instanceof CliError ? error.code : "";
-      const reachable = code !== "service_unavailable" && code !== "invalid_server_response";
       const backoff = Math.min(POLL_RETRY_BASE_MS * 2 ** attempt, POLL_RETRY_CAP_MS);
       // A wait with a deadline never retries past it: its caller asked for an answer by then.
       const late = deadline !== null && dependencies.now().getTime() + backoff >= deadline;
-      if (reachable || late || attempt >= POLL_RETRY_LIMIT) throw error;
+      if (!(error instanceof CliError) || !temporaryFailure(error) || late || attempt >= POLL_RETRY_LIMIT) throw error;
       dependencies.stderr?.(
-        `waiting: the service was unreachable (${code}); retrying in ${Math.round(backoff / 1000)}s, attempt ${attempt + 1} of ${POLL_RETRY_LIMIT}\n`,
+        `waiting: the service could not answer (${error.code}); retrying in ${Math.round(backoff / 1000)}s, attempt ${attempt + 1} of ${POLL_RETRY_LIMIT}\n`,
       );
       await sleep(backoff);
     }
