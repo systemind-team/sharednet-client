@@ -1272,6 +1272,9 @@ export async function runGoal(
   const seatWorkspaces = ownWorkspaces
     ? new SeatWorkspaces((script) => exec(null, ["sh", "-c", script]), { main: CONTAINER_WORKSPACE, seats: SEATS_DIR }, { mergeCheck: ownWorkspaces.mergeCheck, now: () => dependencies.now().getTime() })
     : null;
+  /** Seats whose last turn the end of the run cut short: what it left is kept, not merged. */
+  const cutShort = new Set<string>();
+  let copiesEmptied = false;
   /** A turn's merge, in the record; one that did not go in is said to its seat by name, so it hears it even while its DONE stands. */
   const merged = async (seat: SeatRecord, merge: Merge, tell: boolean) => {
     await appendFile(join(input.out, "merges.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), ...merge })}\n`);
@@ -1505,7 +1508,7 @@ export async function runGoal(
           cut_by_end: cut,
         })}\n`,
       );
-      return { failed, started: reader.started };
+      return { failed, started: reader.started, cut };
     };
 
     /** What the module slots add to a wake: what has been asked of the seat, and who is doing what. */
@@ -1651,10 +1654,11 @@ export async function runGoal(
         // --workspaces own: a turn starts from what the others have merged, and what it changed is merged when it ends.
         const takenIn = seatWorkspaces ? await seatWorkspaces.takeIn(seat.name) : null;
         busy.add(seat.name);
-        const { failed, started } = await runTurn(seat, takenIn ? `${takenIn}\n\n${prompt}` : prompt, wake).finally(() => {
+        const { failed, started, cut } = await runTurn(seat, takenIn ? `${takenIn}\n\n${prompt}` : prompt, wake).finally(() => {
           busy.delete(seat.name);
           if (board) idleSince = dependencies.now().getTime();
         });
+        if (cut) cutShort.add(seat.name);
         if (seatWorkspaces && !ended) await merged(seat, await seatWorkspaces.give(seat.name, seat.turns), true);
         // A wake is acknowledged when its turn has happened: a failed turn keeps it, with its prompt, for the next try.
         if (!failed && wake?.wake_id) await exec(seat, ["sharednet", "ack", wake.wake_id, "--json"]);
@@ -1802,9 +1806,11 @@ export async function runGoal(
     await probing;
     await tabling;
     if (seatWorkspaces) {
-      // Each seat's last turn, cut by the end or not, is merged like any other; then each seat's last state is kept and its copy removed.
-      for (const seat of records) await merged(seat, await seatWorkspaces.give(seat.name, seat.turns), false);
+      // A last turn that ended by itself is merged like any other; one the end cut short is half done, and is only kept.
+      // Then each seat's last state is kept as refs/seats/<seat> and its copy emptied.
+      for (const seat of records) await merged(seat, cutShort.has(seat.name) ? await seatWorkspaces.keep(seat.name, seat.turns) : await seatWorkspaces.give(seat.name, seat.turns), false);
       await seatWorkspaces.finish(records.map((seat) => seat.name));
+      copiesEmptied = true;
       await docker(["stop", "--time", "5", checks]);
     }
 
@@ -1923,6 +1929,8 @@ export async function runGoal(
       await docker(["rm", "--force", names.gateway]);
       await docker(["network", "rm", names.network]);
     }
+    // What the containers' mounts left of the emptied copies; copies not yet emptied (a run that failed) are left as they are.
+    if (copiesEmptied) await rm(seatsDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 

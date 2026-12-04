@@ -4,7 +4,8 @@
  * merged into the seat's copy; when it ends, the runner commits what the seat changed and merges it into main, one merge
  * at a time. A merge that conflicts, or that leaves main failing `--merge-check`, is undone and said to that seat alone,
  * with git's or the command's own words; one that goes in is in main's history, which every seat's copy takes in. Nobody's
- * half-done or broken state reaches anyone else's tree: what reaches main is whole turns that merged (and passed).
+ * half-done or broken state reaches anyone else's tree: what reaches main is whole turns that merged (and passed); a
+ * turn the end of the run cuts short is kept with its seat, not merged.
  *
  * Nothing here reads what the files say: it is git and the task's own command, so it is the same for a bug hunt, a
  * kernel race or a data task. The shared workspace stays where it was, so a check, a snapshot or a score of the run reads
@@ -41,8 +42,8 @@ export function workspacesRule(workspaces: Workspaces): string | null {
 /** Where main's last good state is kept: what has merged (and passed the check). A copy takes in this, not main's HEAD mid-merge. */
 export const MAIN_REF = "refs/sharednet/main";
 
-export type MergeOutcome = "merged" | "nothing" | "conflict" | "refused" | "unresolved" | "check_failed";
-export interface Merge { seat: string; turn: number; outcome: MergeOutcome; files: string[]; output: string; wait_ms: number; check_ms: number }
+export type MergeOutcome = "merged" | "nothing" | "conflict" | "refused" | "unresolved" | "check_failed" | "cut";
+export interface Merge { seat: string; turn: number; outcome: MergeOutcome; files: string[]; output: string; wait_ms: number; check_ms: number; total_ms: number }
 export type Shell = (script: string) => Promise<{ code: number; stdout: string; stderr: string }>;
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
@@ -105,7 +106,7 @@ export class SeatWorkspaces {
   /** At a turn's end: the seat's changes committed in its copy and merged into main, or why not. */
   async give(seat: string, turn: number): Promise<Merge> {
     const dir = this.copy(seat), asked = this.options.now();
-    const done = (outcome: MergeOutcome, files: string[] = [], output = "", waited = 0, checked = 0): Merge => ({ seat, turn, outcome, files, output, wait_ms: waited, check_ms: checked });
+    const done = (outcome: MergeOutcome, files: string[] = [], output = "", waited = 0, checked = 0): Merge => ({ seat, turn, outcome, files, output, wait_ms: waited, check_ms: checked, total_ms: this.options.now() - asked });
     // Taking in main left conflicts: those whose files still hold git's markers are not resolved yet.
     if (await this.merging(dir)) {
       const files = await this.conflicted(dir);
@@ -140,11 +141,18 @@ export class SeatWorkspaces {
     });
   }
 
+  /** A turn the end of the run cut short: half done, so committed in the seat's copy (and kept with it) but not merged. */
+  async keep(seat: string, turn: number): Promise<Merge> {
+    const asked = this.options.now();
+    await this.commit(this.copy(seat), seat, `${seat}: turn ${turn}, cut short by the end of the run`);
+    return { seat, turn, outcome: "cut", files: [], output: "", wait_ms: 0, check_ms: 0, total_ms: this.options.now() - asked };
+  }
+
   /** What to say to the seat about a merge of its turn that did not go in; null when there is nothing to say. */
   static told(merge: Merge, mergeCheck: string | null): string | null {
     const turn = `your turn ${merge.turn} was not merged into the team's workspace`;
     switch (merge.outcome) {
-      case "merged": case "nothing": return null;
+      case "merged": case "nothing": case "cut": return null;
       case "unresolved": return `@${merge.seat} ${turn}: your workspace still has conflicts from taking in the others' work, in ${listed(merge.files)}.`;
       case "conflict": return `@${merge.seat} ${turn}: it conflicts with what is there in ${listed(merge.files)}. It stays committed in your workspace, which takes in the others' work when your next turn starts. Git said:\n${merge.output}`;
       case "check_failed": return `@${merge.seat} ${turn}: after it, \`${mergeCheck}\` failed, so it was undone. It stays committed in your workspace. The command said:\n${merge.output}`;

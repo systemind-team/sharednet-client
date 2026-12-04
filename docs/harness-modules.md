@@ -180,12 +180,13 @@ folder, one merge at a time. A merge that conflicts, or after which `--merge-che
 shared folder, is undone and said to that seat alone, by name, so it hears it even while its DONE
 stands; one that goes in is in the shared folder's git history, which every copy takes in. A copy
 takes in only what merged and passed (`refs/sharednet/main`), never a merge still being checked.
-At the end, every seat's last turn is merged like any other, each seat's last state is kept as
-`refs/seats/<seat>` in the shared folder's repository, and the copies are removed. The shared
+At the end, a seat's last turn that ended by itself is merged like any other; one the end of the run
+cut short is half done, and is committed in its copy but not merged. Each seat's last state is kept
+as `refs/seats/<seat>` in the shared folder's repository, and the copies are removed. The shared
 folder stays where it was, so checks, snapshots and scores read it as before. Every merge is a line
 of `merges.ndjson` in the record: the outcome (`merged`, `nothing`, `conflict`, `unresolved`,
-`check_failed`, `refused`), the files, git's or the command's words, and the time it waited for the
-merges before it and spent in the check. Git runs in the checks' container, as the seats' user, so
+`check_failed`, `refused`, `cut`), the files, git's or the command's words, the time it waited for the
+merges before it, spent in the check, and took in all. Git runs in the checks' container, as the seats' user, so
 the image needs git and the folder must be a git repository with a commit.
 
 ## Presets

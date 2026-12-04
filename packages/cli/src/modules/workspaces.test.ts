@@ -124,6 +124,15 @@ describe("--workspaces own", () => {
     expect(git(main, "diff", "--name-only", "baseline").split("\n").filter(Boolean).sort()).toEqual(["a.txt", "b.txt"]);
   });
 
+  it("keeps a turn cut short in its seat's copy without merging it", async () => {
+    const { main, workspaces } = await team();
+    await writeFile(join(workspaces.copy("a"), "half.txt"), "half\n");
+    expect((await workspaces.keep("a", 3)).outcome).toBe("cut");
+    await expect(access(join(main, "half.txt"))).rejects.toThrow();
+    await workspaces.finish(["a", "b"]);
+    expect(git(main, "show", "refs/seats/a:half.txt")).toBe("half\n");
+  });
+
   it("keeps each seat's last state as refs/seats/<seat> and removes the copies", async () => {
     const { main, workspaces } = await team();
     await writeFile(join(workspaces.copy("a"), "f.txt"), "kept\n");
