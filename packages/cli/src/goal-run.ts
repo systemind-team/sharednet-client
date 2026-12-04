@@ -536,8 +536,9 @@ export function routeWake(wake: WakeShape, seat: { name: string }, seats: Array<
   // The runner's own @all lines (a probe, a check) are machinery, and reach everyone.
   const fromRunnerToAll = (message: WakeShape["messages"][number]) => message.sender?.name === "runner" && mentions(message.content, { memberId: "", name: "all" });
   if (mode === "board") return { ...wake, messages: wake.messages.filter(message => mentions(message.content, { memberId: me?.member_id ?? "", name: seat.name }) || fromRunnerToAll(message) || (concerns?.(message) ?? false)) };
-  // view: what names the seat, @all, and what touches what the seat is doing (BoardView.touches); nothing else.
-  if (mode === "view") return { ...wake, messages: wake.messages.filter(message => mentions(message.content, { memberId: me?.member_id ?? "", name: seat.name }) || mentions(message.content, { memberId: "", name: "all" }) || (concerns?.(message) ?? false)) };
+  // view: what names the seat by name and what touches what the seat is doing (BoardView.touches). An agent's @all, as every
+  // other post, reaches those it touches and stays on the board for the rest: a status line said to everyone costs every seat a read.
+  if (mode === "view") return { ...wake, messages: wake.messages.filter(message => mentions(message.content, { memberId: me?.member_id ?? "", name: seat.name }) || fromRunnerToAll(message) || (concerns?.(message) ?? false)) };
   return { ...wake, messages: wake.messages.filter(message => {
     if (mentions(message.content, { memberId: "", name: "all" })) return true;
     const recipients = seats.filter(other => mentions(message.content, { memberId: other.member_id ?? "", name: other.name }));
@@ -637,7 +638,7 @@ export function roomRules(input: { seat: AgentSpec; seats: readonly AgentSpec[];
       "A message wakes the teammates it names with @name, and whoever holds an item it names by number (T12) or by one of its files; a holder's messages also wake those helping. Any other message, @all among them, wakes nobody: it stays on the board, and your next wake counts it. With no item of your own and none open, you rest until someone names you.",
       "Do not run `sharednet wait` or `sharednet watch`: end your turn when waiting; the runner supplies what is addressed to you.",
     ] : input.messageRouting === "view" ? [
-      "A message wakes the teammates it names with @name (@all wakes everyone), and also, unnamed, whoever is on an item it names by number (T12) or by one of its files, whoever is on an item with its sender, and whoever wrote one of the files its sender wrote in the last 10 minutes. Any other message wakes nobody: it stays on the board for whoever reads it.",
+      "A message wakes the teammates it names with @name, and also whoever is on an item it names by number (T12) or by one of its files, whoever is on an item with its sender, and whoever wrote one of the files its sender wrote in the last 10 minutes. Nobody else is woken, @all included: the message stays on the board, and `sharednet read` shows it.",
       "Do not run `sharednet wait` or `sharednet watch`: end your turn when waiting; the runner supplies what reaches you.",
     ] : input.messageRouting === "mentions-only" ? [
       "A message wakes only the teammates it names with @name, using the exact names from the roster; @all wakes everyone. A message that names nobody wakes nobody: it stays on the board for whoever reads it. When someone else must act on what you say, name them, or nobody will.",

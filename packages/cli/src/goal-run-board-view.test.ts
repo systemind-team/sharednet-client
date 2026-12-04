@@ -246,7 +246,7 @@ describe("--message-routing view", () => {
     expect(view.touches("codex-1", post("codex-2", "anything at all"))).toBe(true);
   });
 
-  it("hands a seat what names it, @all, and what touches it; nothing else", () => {
+  it("hands a seat what names it and what touches it; an agent's @all as any other post, the runner's to everyone", () => {
     const seats = team(3);
     const wake: WakeShape = { wake_id: "wk", fired: ["message"], from: 1, through: 5, events: [], messages: [
       { sequence: 2, content: "@codex-2 look at this", sender: { name: "codex-1" } },
@@ -255,9 +255,12 @@ describe("--message-routing view", () => {
       { sequence: 5, content: "nothing for anyone", sender: { name: "codex-3" } },
     ] };
     const touches = (message: WakeShape["messages"][number]) => message.content.includes("T1");
-    expect(routeWake(wake, { name: "codex-2" }, seats, "view", touches).messages.map((m) => m.sequence)).toEqual([2, 3, 4]);
-    expect(routeWake(wake, { name: "codex-3" }, seats, "view").messages.map((m) => m.sequence)).toEqual([3]);
-    expect(roomRules({ seat: parseAgents(["codex"])[0]!, seats: parseAgents(["codex", "codex"]), messageRouting: "view" })[0]).toContain("wrote one of the files its sender wrote");
+    expect(routeWake(wake, { name: "codex-2" }, seats, "view", touches).messages.map((m) => m.sequence)).toEqual([2, 4]);
+    expect(routeWake(wake, { name: "codex-3" }, seats, "view").messages).toEqual([]);
+    expect(routeWake(wake, { name: "codex-3" }, seats, "view", (message) => message.content.includes("build")).messages.map((m) => m.sequence)).toEqual([3]);
+    const probe: WakeShape = { ...wake, messages: [{ sequence: 6, content: "@all [probe] 2 minutes have passed.", sender: { name: "runner" } }] };
+    expect(routeWake(probe, { name: "codex-3" }, seats, "view").messages.map((m) => m.sequence)).toEqual([6]);
+    expect(roomRules({ seat: parseAgents(["codex"])[0]!, seats: parseAgents(["codex", "codex"]), messageRouting: "view" })[0]).toContain("Nobody else is woken, @all included");
   });
 });
 
