@@ -523,7 +523,7 @@ export interface WakeShape {
   through: number;
 }
 
-export type MessageRouting = "broadcast" | "mentions" | "mentions-only" | "board";
+export type MessageRouting = "broadcast" | "mentions" | "mentions-only" | "board" | "view";
 /**
  * Routing chooses wake recipients, not board visibility. A message that names no known seat
  * wakes everyone under `mentions` and nobody under `mentions-only`; `@all` wakes everyone in both.
@@ -536,6 +536,8 @@ export function routeWake(wake: WakeShape, seat: { name: string }, seats: Array<
   // The runner's own @all lines (a probe, a check) are machinery, and reach everyone.
   const fromRunnerToAll = (message: WakeShape["messages"][number]) => message.sender?.name === "runner" && mentions(message.content, { memberId: "", name: "all" });
   if (mode === "board") return { ...wake, messages: wake.messages.filter(message => mentions(message.content, { memberId: me?.member_id ?? "", name: seat.name }) || fromRunnerToAll(message) || (concerns?.(message) ?? false)) };
+  // view: what names the seat, @all, and what touches what the seat is doing (BoardView.touches); nothing else.
+  if (mode === "view") return { ...wake, messages: wake.messages.filter(message => mentions(message.content, { memberId: me?.member_id ?? "", name: seat.name }) || mentions(message.content, { memberId: "", name: "all" }) || (concerns?.(message) ?? false)) };
   return { ...wake, messages: wake.messages.filter(message => {
     if (mentions(message.content, { memberId: "", name: "all" })) return true;
     const recipients = seats.filter(other => mentions(message.content, { memberId: other.member_id ?? "", name: other.name }));
@@ -634,6 +636,9 @@ export function roomRules(input: { seat: AgentSpec; seats: readonly AgentSpec[];
     ] : input.messageRouting === "board" ? [
       "A message wakes the teammates it names with @name, and whoever holds an item it names by number (T12) or by one of its files; a holder's messages also wake those helping. Any other message, @all among them, wakes nobody: it stays on the board, and your next wake counts it. With no item of your own and none open, you rest until someone names you.",
       "Do not run `sharednet wait` or `sharednet watch`: end your turn when waiting; the runner supplies what is addressed to you.",
+    ] : input.messageRouting === "view" ? [
+      "A message wakes the teammates it names with @name (@all wakes everyone), and also, unnamed, whoever is on an item it names by number (T12) or by one of its files, whoever is on an item with its sender, and whoever wrote one of the files its sender wrote in the last 10 minutes. Any other message wakes nobody: it stays on the board for whoever reads it.",
+      "Do not run `sharednet wait` or `sharednet watch`: end your turn when waiting; the runner supplies what reaches you.",
     ] : input.messageRouting === "mentions-only" ? [
       "A message wakes only the teammates it names with @name, using the exact names from the roster; @all wakes everyone. A message that names nobody wakes nobody: it stays on the board for whoever reads it. When someone else must act on what you say, name them, or nobody will.",
       "Do not run `sharednet wait` or `sharednet watch`: end your turn when waiting; the runner supplies messages addressed to you.",
@@ -1728,7 +1733,7 @@ export async function runGoal(
             continue;
           }
           if (raw.fired.includes("closed")) return;
-          wake = reachable(routeWake(raw, seat, records, messageRouting, boardView ? (message) => boardView.concerns(seat.name, message) : undefined), seat, records, modules.topology);
+          wake = reachable(routeWake(raw, seat, records, messageRouting, boardView ? (message) => (messageRouting === "view" ? boardView.touches(seat.name, message) : boardView.concerns(seat.name, message)) : undefined), seat, records, modules.topology);
           if (boardActsAreState) wake = withoutTaskActs(wake);
           if (rests(seat.name)) {
             const named = wake.messages.filter((message) => mentions(message.content, { memberId: seat.member_id ?? "", name: seat.name }));
@@ -1803,7 +1808,7 @@ export async function runGoal(
       // Under mentions-only an unaddressed line wakes nobody, so a failing check is said to the seat that claimed.
       {
         roomId: input.roomId, workspace: plan.workspace, out: input.out, checkEveryMs: input.checkEveryMs, quietChecks: input.quietChecks,
-        ...(messageRouting === "mentions-only" || messageRouting === "board" ? { feedbackToClaimant: true } : {}),
+        ...(messageRouting === "mentions-only" || messageRouting === "board" || messageRouting === "view" ? { feedbackToClaimant: true } : {}),
         // Every seat that joined has to stand by the claim; a seat that never joined cannot say it.
         ...(saidBy === "all" ? { claimsByAll: records.flatMap((seat) => (seat.member_id ? [seat.member_id] : [])) } : {}),
         ...(board ? { standing: { board, quiet: () => busy.size === 0 && dependencies.now().getTime() - idleSince >= QUIET_MS } } : {}),

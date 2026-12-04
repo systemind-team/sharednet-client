@@ -215,6 +215,52 @@ describe("--message-routing board", () => {
   });
 });
 
+describe("--message-routing view", () => {
+  const post = (name: string, content: string) => ({ content, sender: { member_id: member(name), name } });
+  it("hands a seat, unnamed, what touches what it does: its items, the people on them, and whoever writes its files", () => {
+    const clock = { now: Date.parse(AT) };
+    const view = new OwnView(team(5), { now: () => clock.now, isClaim: (text) => /^DONE\b/.test(text), workspaces: ["/workspace"] });
+    for (const seat of ["codex-1", "codex-2", "codex-3", "codex-4", "codex-5"]) { view.turn(seat, true); view.turn(seat, false); }
+    view.room(act("codex-1", "claim", "Parser"));
+    view.harness("codex-1", write("/workspace/src/parser.ts"));
+    view.room(act("codex-2", "claim", "Parser"));
+    // codex-3 holds a differently named item at the same place; codex-4 writes there with no item at all.
+    view.room(act("codex-3", "claim", "Tokens"));
+    view.harness("codex-3", write("/workspace/src/parser.ts"));
+    view.harness("codex-4", write("/workspace/src/parser.ts", "/tmp/scratch.ts"));
+    view.harness("codex-5", write("/workspace/src/lexer.ts", "/tmp/scratch.ts"));
+    expect(view.touches("codex-1", post("codex-5", "T1 is still red"))).toBe(true);
+    expect(view.touches("codex-1", post("codex-5", "src/parser.ts:12 breaks"))).toBe(true);
+    expect(view.touches("codex-1", post("codex-2", "anything at all"))).toBe(true);
+    expect(view.touches("codex-2", post("codex-1", "anything at all"))).toBe(true);
+    expect(view.touches("codex-1", post("codex-3", "anything at all"))).toBe(true);
+    expect(view.touches("codex-3", post("codex-4", "anything at all"))).toBe(true);
+    expect(view.touches("codex-4", post("codex-1", "anything at all"))).toBe(true);
+    // Nothing shared: another file, a scratch path outside the workspace, or the sender itself.
+    expect(view.touches("codex-5", post("codex-4", "anything at all"))).toBe(false);
+    expect(view.touches("codex-1", post("codex-5", "T11 or the lexer"))).toBe(false);
+    expect(view.touches("codex-1", post("codex-1", "T1 is red"))).toBe(false);
+    // A shared file stops counting once neither wrote it for ten minutes.
+    clock.now += 11 * 60_000;
+    expect(view.touches("codex-3", post("codex-4", "anything at all"))).toBe(false);
+    expect(view.touches("codex-1", post("codex-2", "anything at all"))).toBe(true);
+  });
+
+  it("hands a seat what names it, @all, and what touches it; nothing else", () => {
+    const seats = team(3);
+    const wake: WakeShape = { wake_id: "wk", fired: ["message"], from: 1, through: 5, events: [], messages: [
+      { sequence: 2, content: "@codex-2 look at this", sender: { name: "codex-1" } },
+      { sequence: 3, content: "@all the build is red", sender: { name: "codex-1" } },
+      { sequence: 4, content: "T1 is red again", sender: { name: "codex-3" } },
+      { sequence: 5, content: "nothing for anyone", sender: { name: "codex-3" } },
+    ] };
+    const touches = (message: WakeShape["messages"][number]) => message.content.includes("T1");
+    expect(routeWake(wake, { name: "codex-2" }, seats, "view", touches).messages.map((m) => m.sequence)).toEqual([2, 3, 4]);
+    expect(routeWake(wake, { name: "codex-3" }, seats, "view").messages.map((m) => m.sequence)).toEqual([3]);
+    expect(roomRules({ seat: parseAgents(["codex"])[0]!, seats: parseAgents(["codex", "codex"]), messageRouting: "view" })[0]).toContain("wrote one of the files its sender wrote");
+  });
+});
+
 describe("goal run with the board view and board routing", () => {
   it("writes the board for every seat, starts a wake with it, and counts what it did not hand over", async () => {
     const out = await temporary();

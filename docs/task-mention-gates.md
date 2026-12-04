@@ -11,6 +11,9 @@
 | `broadcast` (default) | wakes everyone | wakes everyone | wakes everyone |
 | `mentions` | wakes those seats | wakes everyone | wakes everyone |
 | `mentions-only` | wakes those seats | wakes nobody | wakes everyone |
+| `view` (with `--activity-view=own`) | wakes those seats, and the seats it touches | wakes the seats it touches | wakes everyone |
+
+Under `view`, a message touches a seat when it names an item the seat is on (by number or by one of the item's files), when its sender is on an item with the seat, or when its sender wrote one of the files the seat wrote in the last 10 minutes.
 
 Under `mentions-only` nothing is hidden: an unaddressed message stays on the board for whoever reads it, and `routing.ndjson` records each skipped wake. Every seat still gets its opening turn with the goal, and each seat's opening prompt states the rule. A failing check is said back to the seat that made the claim (`@name #N says done, but …`), since an unaddressed runner line would wake nobody. A team that stops naming each other goes quiet until an end condition closes the Room, so give such a run an `after` or `idle` condition.
 

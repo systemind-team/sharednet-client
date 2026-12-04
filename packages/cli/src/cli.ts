@@ -691,7 +691,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   const harnessMode = namedMode === undefined ? undefined : resolveGoalRunHarnessMode(namedMode);
   const type = harnessMode ? "board" : requestedType;
   const manualMessageRouting = option(parsed, "message-routing") as MessageRouting | undefined;
-  if (manualMessageRouting !== undefined && !["broadcast", "mentions", "mentions-only", "board"].includes(manualMessageRouting)) throw localError("invalid_arguments", "--message-routing must be broadcast, mentions, mentions-only or board.");
+  if (manualMessageRouting !== undefined && !["broadcast", "mentions", "mentions-only", "board", "view"].includes(manualMessageRouting)) throw localError("invalid_arguments", "--message-routing must be broadcast, mentions, mentions-only, board or view.");
   const mentionGate = harnessMode?.profile.mention_gate ?? (parsed.options.get("mention-gate") === true);
   const taskGate = harnessMode?.profile.task_gate ?? (parsed.options.get("task-gate") === true);
   const messageRouting = harnessMode?.profile.message_routing ?? manualMessageRouting;
@@ -718,10 +718,11 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   // The board view keeps the open board; board routing routes by it.
   if (keepsBoard(modules.activityView) && modules.taskBoard !== "open") throw localError("invalid_arguments", `--activity-view=${modules.activityView} keeps the open board: add --task-board open.`);
   if (messageRouting === "board" && !keepsBoard(modules.activityView)) throw localError("invalid_arguments", "--message-routing board routes by the board: add --activity-view=board.");
+  if (messageRouting === "view" && !keepsBoard(modules.activityView)) throw localError("invalid_arguments", "--message-routing view routes by what each seat is doing: add --activity-view=own.");
   if (parsed.positionals.length !== 1) {
     throw localError(
       "invalid_arguments",
-      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model] [--agent claude-code[:model]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing]] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board|own]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--workspaces shared|own [--merge-check <command>]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
+      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model] [--agent claude-code[:model]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing]] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board|view] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board|own]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--workspaces shared|own [--merge-check <command>]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
     );
   }
   const agents = parseAgents(parsed.repeated.get("agent") ?? []);
