@@ -1,0 +1,156 @@
+// @vitest-environment node
+
+import { execFile, execFileSync } from "node:child_process";
+import { access, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import type { ApiClient } from "./api-client.ts";
+import { DEFAULT_IMAGE, containerName, openingPrompt, parseAgents, runGoal, type DockerRunner } from "./goal-run.ts";
+import { DEFAULT_MODULES } from "./modules/index.ts";
+import { parseWorkspaces } from "./modules/workspaces.ts";
+
+/**
+ * `--workspaces own` (modules/workspaces.ts) in a whole run: a fake Docker, whose checks' container runs its git on this machine,
+ * and whose overlay volumes are plain copies of the base (sim/<seat>).
+ */
+
+const ROOM = "rom_AbCdEfGhIj";
+const AT = "2026-10-05T12:00:00.000Z";
+const UNTIL = ["said /^DONE\\b/", "after 2h"];
+const FLAGS = { loop: "self", restMs: 120_000, messageRouting: "mentions-only", mentionGate: true, saidBy: "all" } as const;
+const member = (name: string) => `i_Seat${name.replace(/[^a-z0-9]/g, "")}`;
+const line = (sequence: number, name: string, content: string) => ({ sequence, content, sender: { member_id: member(name), name }, sender_instance_id: member(name), created_at: AT });
+const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
+
+const cleanup: string[] = [];
+afterEach(async () => {
+  await Promise.all(cleanup.splice(0).map((path) => rm(path, { recursive: true, force: true })));
+});
+
+/**
+ * Two Codex seats with own workspaces against a fake Docker whose checks' container runs its git on this machine. `turn` is
+ * what a seat's turn does in its copy; `parks` says whether that turn lasts until the run ends (and is cut short by it).
+ */
+async function ownRun(turn: (name: string, copy: string) => Promise<void>, parks: (name: string) => boolean = () => false, fails: (args: readonly string[]) => boolean = () => false) {
+  const out = await mkdtemp(join(tmpdir(), "sharednet-goal-workspaces-"));
+  const workspace = await mkdtemp(join(tmpdir(), "sharednet-goal-workspaces-ws-"));
+  cleanup.push(out, workspace, `${workspace}.seats`);
+  git(workspace, "init", "-q", "-b", "main");
+  await writeFile(join(workspace, "f.txt"), "one\ntwo\n");
+  git(workspace, "add", "-A");
+  git(workspace, "commit", "-q", "-m", "base");
+  const seats = parseAgents(["codex:gpt-5.6-luna", "codex:gpt-5.6-luna"]);
+  const parked: Array<() => void> = [];
+  const calls: string[][] = [];
+  const requests: string[] = [];
+  const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
+  const docker: DockerRunner = async (args, options = {}) => {
+    calls.push([...args]);
+    if (fails(args)) return { code: 1, stdout: "", stderr: "no room for it" };
+    const group = args[0] === "exec" ? args.find((arg) => arg.startsWith(containerName(ROOM))) ?? "?" : "runner";
+    const name = seats.find((seat) => group === containerName(ROOM, seat.name))?.name ?? "";
+    const command = args[0] === "exec" ? args.slice(args.indexOf(group) + 1) : [];
+    if (args[0] === "stop") for (const go of parked.splice(0)) go();
+    const local = (script: string) => new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => execFile("sh", ["-c", script], (error, stdout, stderr) => resolve({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, stdout, stderr })));
+    const seatsDir = `${workspace}.seats`;
+    // The base, copied once from the workspace; an overlay volume, a copy of the base; the layers removed at the end.
+    if (args[0] === "run" && args.includes("--rm") && args.includes("cp")) return local(`cp -a '${workspace}'/. '${seatsDir}/.base'/`);
+    if (args[0] === "volume" && args[1] === "create") {
+      const seat = args.at(-1)!.replace(`${containerName(ROOM)}-`, "").replace(/-workspace$/u, "");
+      return local(`mkdir -p '${seatsDir}/sim/${seat}' && cp -a '${seatsDir}/.base'/. '${seatsDir}/sim/${seat}'/`);
+    }
+    if (args[0] === "run" && args.includes("--rm") && args.includes("find")) return local(`find '${seatsDir}' -mindepth 1 -delete`);
+    // The checks' container: its /workspace and /seats/<seat> are the test's directories.
+    if (group === containerName(ROOM) && command[0] === "sh") return local(command[2]!.replaceAll("'/workspace'", `'${workspace}'`).replaceAll("'/seats/", `'${seatsDir}/sim/`));
+    if (command[1] === "join") return ok(JSON.stringify({ member_id: member(name) }));
+    if (command.includes("codex")) {
+      await turn(name, join(`${workspace}.seats`, "sim", name));
+      options.onLine?.(JSON.stringify({ type: "thread.started", thread_id: `thread-${name}` }));
+      if (parks(name)) {
+        await new Promise<void>((resolve) => parked.push(resolve));
+        return { code: 137, stdout: "", stderr: "" };
+      }
+      options.onLine?.(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 1_000, cached_input_tokens: 800, output_tokens: 100 } }));
+      return ok();
+    }
+    if (command[1] !== "wait") return ok();
+    await new Promise<void>((resolve) => parked.push(resolve));
+    return { code: 137, stdout: "", stderr: "" };
+  };
+  const goal = { message_id: "msg_goal000001", sequence: 1, until: UNTIL, started_at: AT, ended_by: null };
+  let said = false;
+  const client = {
+    async request(method: string, path: string, token: string, body?: unknown) {
+      if (method !== "GET") requests.push(JSON.stringify([method, path, token, body ?? null]));
+      if (method === "GET" && path === `/rooms/${ROOM}`) return { room: { id: ROOM, type: "board", state: "open", goal }, memberships: [] };
+      if (method === "POST" && path === `/rooms/${ROOM}/close`) return { room: { state: "closed", goal: { ...goal, ended_by: { ...(body as object), at: AT } } } };
+      if (!path.startsWith(`/rooms/${ROOM}/wait?`)) return { message: {} };
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      return { items: said || parked.length < 2 ? [] : (said = true) && [line(3, "codex-1", "DONE"), line(4, "codex-2", "DONE")] };
+    },
+  } as unknown as ApiClient;
+  const modules = { ...DEFAULT_MODULES, workspaces: parseWorkspaces("own", undefined) };
+  const ran = await runGoal(client, "sni_owner-seat", "snk_owner-key", {
+    plan: { image: DEFAULT_IMAGE, agents: seats, workspace, cli: { root: "/opt/cli", entry: "src/main.ts" }, codexAuth: { kind: "login", file: "/Users/someone/.codex/auth.json" }, claudeAuth: null },
+    roomId: ROOM, inviteToken: "rit_invite", goal: "Find and fix the bugs.", goalSequence: 1, until: UNTIL, baseUrl: "http://127.0.0.1:3117", out, checkEveryMs: 60_000, quietChecks: true, modules,
+    codeProvenance: { clientCommit: "c".repeat(40), runnerCommit: "c".repeat(40), sourceWorktreeDirty: false, packageVersion: "0.1.17", packageManifestSha256: "1".repeat(64), entrySha256: "2".repeat(64), codeTreeSha256: "3".repeat(64) },
+    ...FLAGS,
+  }, { docker, now: () => new Date(AT), sleep: async () => undefined, snapshot: null, stderr: () => undefined }).then(() => null, (error: unknown) => error);
+  if (ran !== null) return { workspace, seats, calls, merges: [], told: [], modules, error: ran };
+  const merges = (await readFile(join(out, "merges.ndjson"), "utf8")).split("\n").filter(Boolean).map((entry) => JSON.parse(entry) as { seat: string; turn: number; outcome: string; total_ms: number });
+  const told = requests.filter((request) => request.includes("/owner-messages")).map((request) => (JSON.parse(request)[3] as { content: string; as: string }));
+  return { workspace, seats, calls, merges, told, modules, error: null };
+}
+
+describe("goal run --workspaces own", () => {
+  it("mounts each seat's own copy, merges each turn into the workspace, tells a seat alone of a conflict, and keeps every seat's last state", async () => {
+    // Each seat's first turn changes the same line of the same file in its own copy.
+    const { workspace, seats, calls, merges, told, modules } = await ownRun((name, copy) => writeFile(join(copy, "f.txt"), `one\ntwo by ${name}\n`));
+    // Each seat's workspace is an overlay volume over one base; its container mounts it, and the checks' container every one.
+    const volume = (name: string) => `${containerName(ROOM, name)}-workspace`;
+    expect(calls.filter((args) => args[0] === "volume" && args[1] === "create").map((args) => args.slice(2))).toEqual(["codex-1", "codex-2"].map((name) => [
+      "--driver", "local", "--opt", "type=overlay", "--opt", "device=overlay", "--opt", `o=lowerdir=${workspace}.seats/.base,upperdir=${workspace}.seats/${name}/upper,workdir=${workspace}.seats/${name}/work`, volume(name),
+    ]));
+    const runs = calls.filter((args) => args[0] === "run");
+    expect(runs.find((args) => args.includes(containerName(ROOM, "codex-1")))).toContain(`${volume("codex-1")}:/workspace`);
+    expect(runs.find((args) => args.includes(containerName(ROOM)))).toEqual(expect.arrayContaining([`${workspace}:/workspace`, `${volume("codex-1")}:/seats/codex-1`, `${volume("codex-2")}:/seats/codex-2`]));
+    expect(calls.find((args) => args[0] === "volume" && args[1] === "rm")).toEqual(["volume", "rm", "--force", volume("codex-1"), volume("codex-2")]);
+    // One turn went in; the other conflicted, was undone, and was told to its seat alone, by name.
+    const first = merges.slice(0, 2).sort((a, b) => a.outcome.localeCompare(b.outcome));
+    expect(first.map((merge) => merge.outcome)).toEqual(["conflict", "merged"]);
+    expect(first.every((merge) => merge.total_ms >= 0)).toBe(true);
+    const [loser, winner] = [first[0]!.seat, first[1]!.seat];
+    expect(await readFile(join(workspace, "f.txt"), "utf8")).toBe(`one\ntwo by ${winner}\n`);
+    expect(told).toHaveLength(1);
+    expect(told[0]!.as).toBe("runner");
+    expect(told[0]!.content).toMatch(new RegExp(`^@${loser} your turn 1 was not merged into the team's workspace: it conflicts with what is there in f\\.txt`, "u"));
+    // At the end every seat's last turn is merged once more (the loser's still conflicts), its last state is kept, the layers go.
+    expect(merges.slice(2).map((merge) => [merge.seat, merge.outcome]).sort()).toEqual([[loser, "conflict"], [winner, "nothing"]].sort());
+    expect(git(workspace, "show", `refs/seats/${loser}:f.txt`)).toBe(`one\ntwo by ${loser}\n`);
+    await expect(access(`${workspace}.seats`)).rejects.toThrow();
+    // The checks' container is stopped last, after the final merges.
+    const stops = calls.filter((args) => args[0] === "stop");
+    expect(stops.at(-1)).toEqual(["stop", "--time", "5", containerName(ROOM)]);
+    expect(stops[0]).not.toContain(containerName(ROOM));
+    // The opening says where a seat's changes go.
+    expect(openingPrompt({ seat: seats[0]!, seats, roomId: ROOM, goal: "g", goalSequence: 1, until: UNTIL, ...FLAGS, modules })).toContain("Your /workspace is your own copy of the team's.");
+  }, 30_000);
+
+  it("keeps every layer when the run fails before each seat's last state is kept", async () => {
+    const { workspace, calls, error } = await ownRun(async () => undefined, () => false, (args) => args[0] === "run" && args.includes(containerName(ROOM, "codex-2")));
+    expect(String(error)).toContain("codex-2's container did not start");
+    expect(calls.some((args) => args.includes("find"))).toBe(false);
+    expect(calls.find((args) => args[0] === "volume" && args[1] === "rm")).toBeDefined();
+    await access(join(`${workspace}.seats`, "codex-1", "upper"));
+  }, 30_000);
+
+  it("keeps a turn the end of the run cuts short with its seat, and merges none of it", async () => {
+    const { workspace, merges } = await ownRun((name, copy) => writeFile(join(copy, `${name}.txt`), `half of ${name}\n`), (name) => name === "codex-2");
+    expect(merges.map((merge) => [merge.seat, merge.turn, merge.outcome])).toEqual([["codex-1", 1, "merged"], ["codex-1", 1, "nothing"], ["codex-2", 1, "cut"]]);
+    expect(git(workspace, "diff", "--name-only", "HEAD~1")).toBe("codex-1.txt\n");
+    expect(git(workspace, "show", "refs/seats/codex-2:codex-2.txt")).toBe("half of codex-2\n");
+  }, 30_000);
+});
