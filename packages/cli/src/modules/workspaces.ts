@@ -12,7 +12,9 @@
  * main as before. Off by default (`shared`: every seat mounts the one workspace, as before).
  *
  * Every step runs through one shell (`sh`) that sees main and every copy: in a run, the checks' container, as the seats'
- * own user, so what a seat's commands left in its copy belongs to whoever runs git on it.
+ * own user, so what a seat's commands left in its copy belongs to whoever runs git on it. The copies are the caller's to
+ * make: in a run, each is an overlay volume over one base copied from main as the run starts, so a copy holds only what
+ * its seat changed, and what nobody changed (a build cache, a built tool) is one copy on disk and in memory for all.
  */
 import { localError } from "../errors.ts";
 
@@ -72,17 +74,10 @@ export class SeatWorkspaces {
     return `${this.paths.seats}/${seat}`;
   }
 
-  /** Each seat's copy of main as it is, everything in it (built files too); main's mark set where it stands. */
-  async prepare(seats: readonly string[]): Promise<void> {
+  /** Main's mark set where it stands: what a seat's first turn starts from. Each seat's copy is the caller's to make. */
+  async prepare(): Promise<void> {
     const marked = await this.git(this.paths.main, ["update-ref", MAIN_REF, "HEAD"]);
     if (marked.code !== 0) throw localError("workspace_failed", `--workspaces own needs the workspace to be a git repository with a commit: ${tail(marked)}`);
-    // A few at a time: each is a whole copy of the workspace.
-    for (let at = 0; at < seats.length; at += 8) {
-      await Promise.all(seats.slice(at, at + 8).map(async (seat) => {
-        const copied = await this.sh(`mkdir -p ${quote(this.copy(seat))} && cp -a ${quote(this.paths.main)}/. ${quote(this.copy(seat))}/`);
-        if (copied.code !== 0) throw localError("workspace_failed", `${seat}'s copy of the workspace could not be made: ${tail(copied)}`);
-      }));
-    }
   }
 
   /**
@@ -160,10 +155,9 @@ export class SeatWorkspaces {
     }
   }
 
-  /** After the run: each seat's last state kept in main's repository as refs/seats/<seat>, and the copies removed. */
+  /** After the run: each seat's last state kept in main's repository as refs/seats/<seat>. */
   async finish(seats: readonly string[]): Promise<void> {
     for (const seat of seats) await this.git(this.paths.main, ["fetch", "-q", this.copy(seat), `+HEAD:refs/seats/${seat}`]);
-    await this.sh(`rm -rf ${seats.map((seat) => quote(this.copy(seat))).join(" ")}`);
   }
 
   private locked<T>(step: () => Promise<T>): Promise<T> {

@@ -171,9 +171,12 @@ Not yet: the verifier stop of the report.
 
 `--workspace` names the folder every seat shares. Nothing stands between a seat and that folder.
 
-New: `--workspaces own [--merge-check <command>]` gives each seat its own copy of that folder (a
-whole copy, built files and `.git` too, beside it in `<workspace>.seats/`), and makes a turn a
-transaction. When a seat's turn starts, what has been merged into the shared folder since is merged
+New: `--workspaces own [--merge-check <command>]` gives each seat its own copy of that folder, and
+makes a turn a transaction. A copy is an overlay volume (Docker's `local` driver, so a Linux Docker
+host) over one base, the folder as the run starts, copied once beside it in `<workspace>.seats/`:
+a seat's layer holds only what it changed, and what nobody changed (a build cache, a built tool, the
+`.git` objects) is one copy on disk and in memory for every seat. Warm a cache by putting it in the
+folder before the run. When a seat's turn starts, what has been merged into the shared folder since is merged
 into its copy (a conflict stays in its files, between git's markers, and the turn starts by saying
 so). When the turn ends, the runner commits what the seat changed and merges it into the shared
 folder, one merge at a time. A merge that conflicts, or after which `--merge-check` fails in the
@@ -182,7 +185,8 @@ stands; one that goes in is in the shared folder's git history, which every copy
 takes in only what merged and passed (`refs/sharednet/main`), never a merge still being checked.
 At the end, a seat's last turn that ended by itself is merged like any other; one the end of the run
 cut short is half done, and is committed in its copy but not merged. Each seat's last state is kept
-as `refs/seats/<seat>` in the shared folder's repository, and the copies are removed. The shared
+as `refs/seats/<seat>` in the shared folder's repository; then the volumes and the layers are removed
+(a run that fails before that keeps the layers). The shared
 folder stays where it was, so checks, snapshots and scores read it as before. Every merge is a line
 of `merges.ndjson` in the record: the outcome (`merged`, `nothing`, `conflict`, `unresolved`,
 `check_failed`, `refused`, `cut`), the files, git's or the command's words, the time it waited for the

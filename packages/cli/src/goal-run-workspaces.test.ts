@@ -12,7 +12,10 @@ import { DEFAULT_IMAGE, containerName, openingPrompt, parseAgents, runGoal, type
 import { DEFAULT_MODULES } from "./modules/index.ts";
 import { parseWorkspaces } from "./modules/workspaces.ts";
 
-/** `--workspaces own` (modules/workspaces.ts) in a whole run: a fake Docker, whose checks' container runs its git on this machine. */
+/**
+ * `--workspaces own` (modules/workspaces.ts) in a whole run: a fake Docker, whose checks' container runs its git on this machine,
+ * and whose overlay volumes are plain copies of the base (sim/<seat>).
+ */
 
 const ROOM = "rom_AbCdEfGhIj";
 const AT = "2026-10-05T12:00:00.000Z";
@@ -50,14 +53,20 @@ async function ownRun(turn: (name: string, copy: string) => Promise<void>, parks
     const name = seats.find((seat) => group === containerName(ROOM, seat.name))?.name ?? "";
     const command = args[0] === "exec" ? args.slice(args.indexOf(group) + 1) : [];
     if (args[0] === "stop") for (const go of parked.splice(0)) go();
-    // The checks' container: its /workspace and /seats are the test's directories.
-    if (group === containerName(ROOM) && command[0] === "sh") {
-      const script = command[2]!.replaceAll("'/workspace'", `'${workspace}'`).replaceAll("'/seats/", `'${workspace}.seats/`);
-      return new Promise((resolve) => execFile("sh", ["-c", script], (error, stdout, stderr) => resolve({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, stdout, stderr })));
+    const local = (script: string) => new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => execFile("sh", ["-c", script], (error, stdout, stderr) => resolve({ code: error ? (typeof error.code === "number" ? error.code : 1) : 0, stdout, stderr })));
+    const seatsDir = `${workspace}.seats`;
+    // The base, copied once from the workspace; an overlay volume, a copy of the base; the layers removed at the end.
+    if (args[0] === "run" && args.includes("--rm") && args.includes("cp")) return local(`cp -a '${workspace}'/. '${seatsDir}/.base'/`);
+    if (args[0] === "volume" && args[1] === "create") {
+      const seat = args.at(-1)!.replace(`${containerName(ROOM)}-`, "").replace(/-workspace$/u, "");
+      return local(`mkdir -p '${seatsDir}/sim/${seat}' && cp -a '${seatsDir}/.base'/. '${seatsDir}/sim/${seat}'/`);
     }
+    if (args[0] === "run" && args.includes("--rm") && args.includes("find")) return local(`find '${seatsDir}' -mindepth 1 -delete`);
+    // The checks' container: its /workspace and /seats/<seat> are the test's directories.
+    if (group === containerName(ROOM) && command[0] === "sh") return local(command[2]!.replaceAll("'/workspace'", `'${workspace}'`).replaceAll("'/seats/", `'${seatsDir}/sim/`));
     if (command[1] === "join") return ok(JSON.stringify({ member_id: member(name) }));
     if (command.includes("codex")) {
-      await turn(name, join(`${workspace}.seats`, name));
+      await turn(name, join(`${workspace}.seats`, "sim", name));
       options.onLine?.(JSON.stringify({ type: "thread.started", thread_id: `thread-${name}` }));
       if (parks(name)) {
         await new Promise<void>((resolve) => parked.push(resolve));
@@ -98,10 +107,15 @@ describe("goal run --workspaces own", () => {
   it("mounts each seat's own copy, merges each turn into the workspace, tells a seat alone of a conflict, and keeps every seat's last state", async () => {
     // Each seat's first turn changes the same line of the same file in its own copy.
     const { workspace, seats, calls, merges, told, modules } = await ownRun((name, copy) => writeFile(join(copy, "f.txt"), `one\ntwo by ${name}\n`));
-    // Each seat's container mounts its own copy; the checks' container mounts the workspace and every copy.
+    // Each seat's workspace is an overlay volume over one base; its container mounts it, and the checks' container every one.
+    const volume = (name: string) => `${containerName(ROOM, name)}-workspace`;
+    expect(calls.filter((args) => args[0] === "volume" && args[1] === "create").map((args) => args.slice(2))).toEqual(["codex-1", "codex-2"].map((name) => [
+      "--driver", "local", "--opt", "type=overlay", "--opt", "device=overlay", "--opt", `o=lowerdir=${workspace}.seats/.base,upperdir=${workspace}.seats/${name}/upper,workdir=${workspace}.seats/${name}/work`, volume(name),
+    ]));
     const runs = calls.filter((args) => args[0] === "run");
-    expect(runs.find((args) => args.includes(containerName(ROOM, "codex-1")))).toContain(`${workspace}.seats/codex-1:/workspace`);
-    expect(runs.find((args) => args.includes(containerName(ROOM)))).toEqual(expect.arrayContaining([`${workspace}:/workspace`, `${workspace}.seats:/seats`]));
+    expect(runs.find((args) => args.includes(containerName(ROOM, "codex-1")))).toContain(`${volume("codex-1")}:/workspace`);
+    expect(runs.find((args) => args.includes(containerName(ROOM)))).toEqual(expect.arrayContaining([`${workspace}:/workspace`, `${volume("codex-1")}:/seats/codex-1`, `${volume("codex-2")}:/seats/codex-2`]));
+    expect(calls.find((args) => args[0] === "volume" && args[1] === "rm")).toEqual(["volume", "rm", "--force", volume("codex-1"), volume("codex-2")]);
     // One turn went in; the other conflicted, was undone, and was told to its seat alone, by name.
     const first = merges.slice(0, 2).sort((a, b) => a.outcome.localeCompare(b.outcome));
     expect(first.map((merge) => merge.outcome)).toEqual(["conflict", "merged"]);
@@ -111,7 +125,7 @@ describe("goal run --workspaces own", () => {
     expect(told).toHaveLength(1);
     expect(told[0]!.as).toBe("runner");
     expect(told[0]!.content).toMatch(new RegExp(`^@${loser} your turn 1 was not merged into the team's workspace: it conflicts with what is there in f\\.txt`, "u"));
-    // At the end every seat's last turn is merged once more (the loser's still conflicts), its last state is kept, the copies go.
+    // At the end every seat's last turn is merged once more (the loser's still conflicts), its last state is kept, the layers go.
     expect(merges.slice(2).map((merge) => [merge.seat, merge.outcome]).sort()).toEqual([[loser, "conflict"], [winner, "nothing"]].sort());
     expect(git(workspace, "show", `refs/seats/${loser}:f.txt`)).toBe(`one\ntwo by ${loser}\n`);
     await expect(access(`${workspace}.seats`)).rejects.toThrow();

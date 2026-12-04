@@ -31,12 +31,14 @@ async function team(mergeCheck: string | null = null) {
   git(main, "tag", "baseline");
   let clock = 0;
   const workspaces = new SeatWorkspaces(sh, { main, seats: join(root, "ws.seats") }, { mergeCheck, now: () => (clock += 10) });
-  await workspaces.prepare(["a", "b"]);
+  await workspaces.prepare();
+  // The copies are the caller's to make (in a run, overlay volumes over one base): here, plain copies.
+  for (const seat of ["a", "b"]) execFileSync("sh", ["-c", `mkdir -p '${workspaces.copy(seat)}' && cp -a '${main}'/. '${workspaces.copy(seat)}'/`]);
   return { main, workspaces };
 }
 
 describe("--workspaces own", () => {
-  it("gives each seat a whole copy, built files too, and merges a turn's changes into main for the others to take in", async () => {
+  it("merges a turn's changes into main for the others to take in, and keeps what is ignored the seat's own", async () => {
     const { main, workspaces } = await team();
     expect(await readFile(join(workspaces.copy("a"), "build", "tool"), "utf8")).toBe("built\n");
     expect(git(main, "rev-parse", MAIN_REF)).toBe(git(main, "rev-parse", "HEAD"));
@@ -133,13 +135,12 @@ describe("--workspaces own", () => {
     expect(git(main, "show", "refs/seats/a:half.txt")).toBe("half\n");
   });
 
-  it("keeps each seat's last state as refs/seats/<seat> and removes the copies", async () => {
+  it("keeps each seat's last state as refs/seats/<seat>", async () => {
     const { main, workspaces } = await team();
     await writeFile(join(workspaces.copy("a"), "f.txt"), "kept\n");
     await workspaces.give("a", 1);
     await workspaces.finish(["a", "b"]);
     expect(git(main, "show", "refs/seats/a:f.txt")).toBe("kept\n");
-    await expect(access(workspaces.copy("a"))).rejects.toThrow();
   });
 
   it("is off unless asked, and says where a seat's changes go", () => {

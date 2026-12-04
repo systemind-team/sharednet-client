@@ -1049,8 +1049,12 @@ export async function runGoal(
   const sleep = dependencies.sleep ?? ((ms: number) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)));
   const checks = containerName(input.roomId);
   const containers = runContainers(input.roomId, plan.agents);
-  /** `--workspaces own`: beside the workspace, one copy of it per seat. */
+  /**
+   * `--workspaces own`: beside the workspace, the base every seat's workspace is a layer over (the workspace as the run
+   * starts, copied once) and each seat's own upper layer; each seat's workspace is an overlay volume of the two.
+   */
   const seatsDir = `${plan.workspace}.seats`;
+  const seatVolume = (name: string) => `${containerName(input.roomId, name)}-workspace`;
   const turnLimitSeconds = input.turnLimitMs === undefined ? null : Math.round(input.turnLimitMs / 1000);
   const base = input.baseUrl;
   const user = plan.agentUser ?? AGENT_USER;
@@ -1157,7 +1161,7 @@ export async function runGoal(
     containerName(input.roomId, seat.name),
     ...(isolated ? ["--network", names.network] : ["--add-host", "host.docker.internal:host-gateway"]),
     "--volume",
-    `${seatWorkspaces ? join(seatsDir, seat.name) : plan.workspace}:${CONTAINER_WORKSPACE}`,
+    `${seatWorkspaces ? seatVolume(seat.name) : plan.workspace}:${CONTAINER_WORKSPACE}`,
     "--volume",
     `${plan.cli.root}:${CONTAINER_CLI}:ro`,
     ...(live ? ["--volume", `${live}:${RUNNER_VIEW_DIR}:ro`] : []),
@@ -1167,7 +1171,23 @@ export async function runGoal(
     "infinity",
   ]);
   /** The checks' container: the image and the shared workspace, and nothing an Agent installed or holds; with own workspaces, the seats' copies too. */
-  const startChecks = () => docker(["run", "--detach", "--name", checks, ...(isolated ? ["--network", names.network] : []), "--volume", `${plan.workspace}:${CONTAINER_WORKSPACE}`, ...(seatWorkspaces ? ["--volume", `${seatsDir}:${SEATS_DIR}`] : []), plan.image, "sleep", "infinity"]);
+  const startChecks = () => docker(["run", "--detach", "--name", checks, ...(isolated ? ["--network", names.network] : []), "--volume", `${plan.workspace}:${CONTAINER_WORKSPACE}`, ...(seatWorkspaces ? records.flatMap((seat) => ["--volume", `${seatVolume(seat.name)}:${SEATS_DIR}/${seat.name}`]) : []), plan.image, "sleep", "infinity"]);
+  /**
+   * `--workspaces own`: the base, copied once from the workspace as it is now, by the seats' user, and not touched again; then each
+   * seat's overlay volume over it. A layer holds only what its seat changed: what nobody changed (a build cache, a built compiler)
+   * stays one copy on disk and in memory for every seat.
+   */
+  const forkWorkspaces = async () => {
+    await mkdir(join(seatsDir, ".base"), { recursive: true });
+    for (const seat of records) for (const layer of ["upper", "work"]) await mkdir(join(seatsDir, seat.name, layer), { recursive: true });
+    const copied = await docker(["run", "--rm", "--user", user, "--volume", `${plan.workspace}:/from:ro`, "--volume", `${join(seatsDir, ".base")}:/to`, plan.image, "cp", "-a", "/from/.", "/to/"]);
+    if (copied.code !== 0) throw localError("container_failed", `The seats' base could not be copied from the workspace: ${copied.stderr.trim()}`);
+    for (const seat of records) {
+      const layers = `lowerdir=${join(seatsDir, ".base")},upperdir=${join(seatsDir, seat.name, "upper")},workdir=${join(seatsDir, seat.name, "work")}`;
+      const made = await docker(["volume", "create", "--driver", "local", "--opt", "type=overlay", "--opt", "device=overlay", "--opt", `o=${layers}`, seatVolume(seat.name)]);
+      if (made.code !== 0) throw localError("container_failed", `${seat.name}'s workspace could not be made: ${made.stderr.trim()}`);
+    }
+  };
   /** An isolated run's internal network and its gateway, the network's one way out; up before any Agent starts. */
   const startGateway = async () => {
     const created = await docker(["network", "create", "--internal", names.network]);
@@ -1274,7 +1294,8 @@ export async function runGoal(
     : null;
   /** Seats whose last turn the end of the run cut short: what it left is kept, not merged. */
   const cutShort = new Set<string>();
-  let copiesEmptied = false;
+  /** Each seat's last state is kept as refs/seats/<seat>: its layer may go. */
+  let layersKept = false;
   /** A turn's merge, in the record; one that did not go in is said to its seat by name, so it hears it even while its DONE stands. */
   const merged = async (seat: SeatRecord, merge: Merge, tell: boolean) => {
     await appendFile(join(input.out, "merges.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), ...merge })}\n`);
@@ -1290,11 +1311,11 @@ export async function runGoal(
   /** The checks' container, then each Agent's container and seat; a start that fails closes the Room it opened. */
   const setUp = async () => {
     if (isolated) await startGateway();
-    if (seatWorkspaces) await mkdir(seatsDir, { recursive: true });
+    if (seatWorkspaces) await forkWorkspaces();
     const checker = await startChecks();
     if (checker.code !== 0) throw localError("container_failed", `The checks' container did not start: ${checker.stderr.trim()}`);
-    // --workspaces own: each seat's copy of the workspace, made before its container mounts it.
-    if (seatWorkspaces) await seatWorkspaces.prepare(records.map((seat) => seat.name));
+    // --workspaces own: main's mark of what has merged and passed, which a seat's turn starts from.
+    if (seatWorkspaces) await seatWorkspaces.prepare();
     // Isolated, each container forwards its loopback to the gateway; otherwise only a development service is forwarded, to this machine.
     const port = isolated ? GATEWAY_PORTS.sharednet : loopbackPort(base);
     const forwardTo = isolated ? [GATEWAY_ALIAS] : [];
@@ -1807,10 +1828,10 @@ export async function runGoal(
     await tabling;
     if (seatWorkspaces) {
       // A last turn that ended by itself is merged like any other; one the end cut short is half done, and is only kept.
-      // Then each seat's last state is kept as refs/seats/<seat> and its copy emptied.
+      // Then each seat's last state is kept as refs/seats/<seat>.
       for (const seat of records) await merged(seat, cutShort.has(seat.name) ? await seatWorkspaces.keep(seat.name, seat.turns) : await seatWorkspaces.give(seat.name, seat.turns), false);
       await seatWorkspaces.finish(records.map((seat) => seat.name));
-      copiesEmptied = true;
+      layersKept = true;
       await docker(["stop", "--time", "5", checks]);
     }
 
@@ -1929,8 +1950,14 @@ export async function runGoal(
       await docker(["rm", "--force", names.gateway]);
       await docker(["network", "rm", names.network]);
     }
-    // What the containers' mounts left of the emptied copies; copies not yet emptied (a run that failed) are left as they are.
-    if (copiesEmptied) await rm(seatsDir, { recursive: true, force: true }).catch(() => undefined);
+    if (seatWorkspaces) {
+      await docker(["volume", "rm", "--force", ...records.map((seat) => seatVolume(seat.name))]);
+      // The layers hold the seats' files and overlay's own: removed as root, once each seat's last state is kept (a run that failed keeps them).
+      if (layersKept) {
+        await docker(["run", "--rm", "--user", "root", "--volume", `${seatsDir}:${SEATS_DIR}`, plan.image, "find", SEATS_DIR, "-mindepth", "1", "-delete"]);
+        await rm(seatsDir, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
   }
 }
 
