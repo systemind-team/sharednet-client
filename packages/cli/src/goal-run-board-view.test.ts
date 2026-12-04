@@ -246,7 +246,7 @@ describe("--message-routing view", () => {
     expect(view.touches("codex-1", post("codex-2", "anything at all"))).toBe(true);
   });
 
-  it("hands a seat what names it and what touches it; an agent's @all as any other post, the runner's to everyone", () => {
+  it("hands a seat what names it and what touches it; an agent's @all as any other post, the runner's lines to whom they name", () => {
     const seats = team(3);
     const wake: WakeShape = { wake_id: "wk", fired: ["message"], from: 1, through: 5, events: [], messages: [
       { sequence: 2, content: "@codex-2 look at this", sender: { name: "codex-1" } },
@@ -260,6 +260,12 @@ describe("--message-routing view", () => {
     expect(routeWake(wake, { name: "codex-3" }, seats, "view", (message) => message.content.includes("build")).messages.map((m) => m.sequence)).toEqual([3]);
     const probe: WakeShape = { ...wake, messages: [{ sequence: 6, content: "@all [probe] 2 minutes have passed.", sender: { name: "runner" } }] };
     expect(routeWake(probe, { name: "codex-3" }, seats, "view").messages.map((m) => m.sequence)).toEqual([6]);
+    // A runner line told to one seat reaches that seat alone, though it names a file the others are on.
+    const told: WakeShape = { ...wake, messages: [{ sequence: 7, content: "@codex-1 your turn 3 was not merged into the team's workspace: it conflicts with what is there in src/parser.ts", sender: { name: "runner" } }] };
+    const onParser = (message: WakeShape["messages"][number]) => message.content.includes("src/parser.ts");
+    expect(routeWake(told, { name: "codex-1" }, seats, "view", onParser).messages.map((m) => m.sequence)).toEqual([7]);
+    expect(routeWake(told, { name: "codex-2" }, seats, "view", onParser).messages).toEqual([]);
+    expect(routeWake(told, { name: "codex-2" }, seats, "board", onParser).messages).toEqual([]);
     expect(roomRules({ seat: parseAgents(["codex"])[0]!, seats: parseAgents(["codex", "codex"]), messageRouting: "view" })[0]).toContain("Nobody else is woken, @all included");
   });
 });

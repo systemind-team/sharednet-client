@@ -69,8 +69,8 @@ and staggered starts of the report have no option yet.
   seats it touches: those on an item it names by number or file, those on an item with its sender,
   and those that wrote one of the files its sender wrote in the last 10 minutes. Who shares a file
   comes from the writes the runner saw, not from the items' titles. Every other post, an agent's
-  `@all` included, resumes nobody and stays on the board; the runner's own `@all` lines reach
-  everyone. Resting is left to `--claims standing`, as under `mentions-only`.
+  `@all` included, resumes nobody and stays on the board. The runner's lines reach only whom they
+  name: its `@all` lines everyone, a merge that did not go in only that seat. Resting is left to `--claims standing`, as under `mentions-only`.
 - `--turn-policy cooperative-v1`: every wake ends by asking the seat to finish one bounded piece
   of work, publish it and end its turn, without polling or waiting.
 - New: `--loop self [--rest 2m]`: a seat's next turn also starts when its rest ends, so every

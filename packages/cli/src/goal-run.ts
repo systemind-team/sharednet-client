@@ -533,12 +533,15 @@ export type MessageRouting = "broadcast" | "mentions" | "mentions-only" | "board
 export function routeWake(wake: WakeShape, seat: { name: string }, seats: Array<{ name: string; member_id?: string | null }>, mode: MessageRouting, concerns?: (message: WakeShape["messages"][number]) => boolean): WakeShape {
   if (mode === "broadcast") return wake;
   const me = seats.find(other => other.name === seat.name);
-  // The runner's own @all lines (a probe, a check) are machinery, and reach everyone.
-  const fromRunnerToAll = (message: WakeShape["messages"][number]) => message.sender?.name === "runner" && mentions(message.content, { memberId: "", name: "all" });
-  if (mode === "board") return { ...wake, messages: wake.messages.filter(message => mentions(message.content, { memberId: me?.member_id ?? "", name: seat.name }) || fromRunnerToAll(message) || (concerns?.(message) ?? false)) };
+  // The runner's lines (a probe, a check, a merge that did not go in) are machinery: they reach whom they name, a seat or
+  // @all, and no one else, so a line told to one seat is not handed to those on its item or file.
+  const fromRunner = (message: WakeShape["messages"][number]) => message.sender?.name === "runner";
+  const fromRunnerToAll = (message: WakeShape["messages"][number]) => fromRunner(message) && mentions(message.content, { memberId: "", name: "all" });
+  const concerned = (message: WakeShape["messages"][number]) => !fromRunner(message) && (concerns?.(message) ?? false);
+  if (mode === "board") return { ...wake, messages: wake.messages.filter(message => mentions(message.content, { memberId: me?.member_id ?? "", name: seat.name }) || fromRunnerToAll(message) || concerned(message)) };
   // view: what names the seat by name and what touches what the seat is doing (BoardView.touches). An agent's @all, as every
   // other post, reaches those it touches and stays on the board for the rest: a status line said to everyone costs every seat a read.
-  if (mode === "view") return { ...wake, messages: wake.messages.filter(message => mentions(message.content, { memberId: me?.member_id ?? "", name: seat.name }) || fromRunnerToAll(message) || (concerns?.(message) ?? false)) };
+  if (mode === "view") return { ...wake, messages: wake.messages.filter(message => mentions(message.content, { memberId: me?.member_id ?? "", name: seat.name }) || fromRunnerToAll(message) || concerned(message)) };
   return { ...wake, messages: wake.messages.filter(message => {
     if (mentions(message.content, { memberId: "", name: "all" })) return true;
     const recipients = seats.filter(other => mentions(message.content, { memberId: other.member_id ?? "", name: other.name }));
