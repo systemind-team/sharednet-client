@@ -990,7 +990,7 @@ export function nextCronUtc(schedule: CronSchedule, after: number): number {
     const day = schedule.days.has(at.getUTCDate());
     const weekday = schedule.weekdays.has(at.getUTCDay());
     const dayMatches =
-      schedule.daysRestricted && schedule.weekdaysRestricted ? day || weekday : schedule.daysRestricted ? day : schedule.weekdaysRestricted ? weekday : true;
+      schedule.daysRestricted && schedule.weekdaysRestricted ? day || weekday : day && weekday;
     if (!dayMatches) {
       at.setUTCDate(at.getUTCDate() + 1);
       at.setUTCHours(0, 0, 0, 0);

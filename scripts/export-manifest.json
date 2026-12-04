@@ -691,6 +691,7 @@
     "scripts/check-export.mjs",
     "scripts/check-export.test.mjs",
     "scripts/package-smoke.mjs",
+    "tests/cron-day-step.redteam.test.ts",
     "tests/skill-commands.test.ts",
     "docs/verification.md",
     "scripts/wait-integration.test.mjs",
