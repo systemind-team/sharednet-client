@@ -34,7 +34,7 @@ afterEach(async () => {
  * Two Codex seats with own workspaces against a fake Docker whose checks' container runs its git on this machine. `turn` is
  * what a seat's turn does in its copy; `parks` says whether that turn lasts until the run ends (and is cut short by it).
  */
-async function ownRun(turn: (name: string, copy: string) => Promise<void>, parks: (name: string) => boolean = () => false) {
+async function ownRun(turn: (name: string, copy: string) => Promise<void>, parks: (name: string) => boolean = () => false, fails: (args: readonly string[]) => boolean = () => false) {
   const out = await mkdtemp(join(tmpdir(), "sharednet-goal-workspaces-"));
   const workspace = await mkdtemp(join(tmpdir(), "sharednet-goal-workspaces-ws-"));
   cleanup.push(out, workspace, `${workspace}.seats`);
@@ -49,6 +49,7 @@ async function ownRun(turn: (name: string, copy: string) => Promise<void>, parks
   const ok = (stdout = "") => ({ code: 0, stdout, stderr: "" });
   const docker: DockerRunner = async (args, options = {}) => {
     calls.push([...args]);
+    if (fails(args)) return { code: 1, stdout: "", stderr: "no room for it" };
     const group = args[0] === "exec" ? args.find((arg) => arg.startsWith(containerName(ROOM))) ?? "?" : "runner";
     const name = seats.find((seat) => group === containerName(ROOM, seat.name))?.name ?? "";
     const command = args[0] === "exec" ? args.slice(args.indexOf(group) + 1) : [];
@@ -92,15 +93,16 @@ async function ownRun(turn: (name: string, copy: string) => Promise<void>, parks
     },
   } as unknown as ApiClient;
   const modules = { ...DEFAULT_MODULES, workspaces: parseWorkspaces("own", undefined) };
-  await runGoal(client, "sni_owner-seat", "snk_owner-key", {
+  const ran = await runGoal(client, "sni_owner-seat", "snk_owner-key", {
     plan: { image: DEFAULT_IMAGE, agents: seats, workspace, cli: { root: "/opt/cli", entry: "src/main.ts" }, codexAuth: { kind: "login", file: "/Users/someone/.codex/auth.json" }, claudeAuth: null },
     roomId: ROOM, inviteToken: "rit_invite", goal: "Find and fix the bugs.", goalSequence: 1, until: UNTIL, baseUrl: "http://127.0.0.1:3117", out, checkEveryMs: 60_000, quietChecks: true, modules,
     codeProvenance: { clientCommit: "c".repeat(40), runnerCommit: "c".repeat(40), sourceWorktreeDirty: false, packageVersion: "0.1.17", packageManifestSha256: "1".repeat(64), entrySha256: "2".repeat(64), codeTreeSha256: "3".repeat(64) },
     ...FLAGS,
-  }, { docker, now: () => new Date(AT), sleep: async () => undefined, snapshot: null, stderr: () => undefined });
+  }, { docker, now: () => new Date(AT), sleep: async () => undefined, snapshot: null, stderr: () => undefined }).then(() => null, (error: unknown) => error);
+  if (ran !== null) return { workspace, seats, calls, merges: [], told: [], modules, error: ran };
   const merges = (await readFile(join(out, "merges.ndjson"), "utf8")).split("\n").filter(Boolean).map((entry) => JSON.parse(entry) as { seat: string; turn: number; outcome: string; total_ms: number });
   const told = requests.filter((request) => request.includes("/owner-messages")).map((request) => (JSON.parse(request)[3] as { content: string; as: string }));
-  return { workspace, seats, calls, merges, told, modules };
+  return { workspace, seats, calls, merges, told, modules, error: null };
 }
 
 describe("goal run --workspaces own", () => {
@@ -135,6 +137,14 @@ describe("goal run --workspaces own", () => {
     expect(stops[0]).not.toContain(containerName(ROOM));
     // The opening says where a seat's changes go.
     expect(openingPrompt({ seat: seats[0]!, seats, roomId: ROOM, goal: "g", goalSequence: 1, until: UNTIL, ...FLAGS, modules })).toContain("Your /workspace is your own copy of the team's.");
+  }, 30_000);
+
+  it("keeps every layer when the run fails before each seat's last state is kept", async () => {
+    const { workspace, calls, error } = await ownRun(async () => undefined, () => false, (args) => args[0] === "run" && args.includes(containerName(ROOM, "codex-2")));
+    expect(String(error)).toContain("codex-2's container did not start");
+    expect(calls.some((args) => args.includes("find"))).toBe(false);
+    expect(calls.find((args) => args[0] === "volume" && args[1] === "rm")).toBeDefined();
+    await access(join(`${workspace}.seats`, "codex-1", "upper"));
   }, 30_000);
 
   it("keeps a turn the end of the run cuts short with its seat, and merges none of it", async () => {
