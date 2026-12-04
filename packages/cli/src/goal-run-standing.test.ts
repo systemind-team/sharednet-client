@@ -90,6 +90,8 @@ async function run(input: Partial<GoalRunInput>, now: () => Date, script: { turn
 }
 
 describe("goal run without --claims standing", () => {
+  // Pinned again on 2026-12-03: the opening teaches `sharednet say - --json <<'EOF'` in place of `say "…" --json`.
+  // Before and after, the run differs only in those lines and the record's hashes of the prompts.
   it("is what it was on 0bef803: a run with the SWE-sweep baseline flags, and its prompts", async () => {
     let said = false;
     const { text } = await run(FLAGS, () => new Date(AT), {
@@ -98,7 +100,7 @@ describe("goal run without --claims standing", () => {
       lines: async (_after, parked) => (said || parked < 2 ? [] : (said = true) && [line(3, "codex-1", "DONE: parser"), line(4, "codex-1", "@codex-2 looks fine"), line(5, "codex-2", "DONE: lexer"), line(6, "codex-1", "DONE again")]),
     });
     if (process.env.SHAREDNET_PRINT_PINS) console.log(`PIN run: ${createHash("sha256").update(text).digest("hex")}`);
-    expect(createHash("sha256").update(text).digest("hex")).toBe("72dce969b608969cc2b5a4ab2c4e0f29201a24d88d786d7ee6964e60f21ce49e");
+    expect(createHash("sha256").update(text).digest("hex")).toBe("41b3ed54ad62efedc24345ff502fbdcc59557bccff01805140739174bb35c4d9");
     const seats = parseAgents(["codex:gpt-5.6-luna", "codex:gpt-5.6-luna", "codex:gpt-6-astra"]);
     const prompts = [
       openingPrompt({ seat: seats[0]!, seats, roomId: ROOM, goal: "Find and fix the bugs.", goalSequence: 1, until: UNTIL, ...FLAGS }),
@@ -107,7 +109,7 @@ describe("goal run without --claims standing", () => {
       wakePrompt({ wake_id: "wk_1", fired: ["message"], messages: [{ sequence: 7, content: "@all I take the parser", sender: { name: "codex-2" } }], events: [], from: 6, through: 7 }),
       restPrompt({ wake_id: "wk_2", fired: ["after 120s"], messages: [], events: [], from: 7, through: 9 }, 2),
     ];
-    expect(createHash("sha256").update(JSON.stringify(prompts)).digest("hex")).toBe("280d62effdabf96dd6878498956e480644c0f681eec3a39e00283def8b6e7973");
+    expect(createHash("sha256").update(JSON.stringify(prompts)).digest("hex")).toBe("c08239a72f198bbde041c1f7716d155afbe7b177c900071895e19538463b84c7");
   });
 });
 
