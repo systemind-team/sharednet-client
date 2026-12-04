@@ -30,7 +30,7 @@ before any of these options existed. A run records what it used in `episode.json
 | Delivery | which posts a resumed seat is given, and what else comes with them | everything new at the start of the turn; more on `sharednet read` | `--mention-gate`, `--topology`, `--activity-view[=runner]` |
 | Board | what a post is, and what a seat may publish | plain posts | `--task-gate`, `--task-judge`, `--task-board`, `--message-schema`, `--type compiled` |
 | Stop | when the run ends | the first `--until` trigger to fire | `--until`, `--said-by`, `--claims`, `--check-every`, `--quiet-checks` |
-| Workspace | where work lands | one shared `/workspace` that every seat writes to | `--workspace` |
+| Workspace | where work lands | one shared `/workspace` that every seat writes to | `--workspace`, `--workspaces`, `--merge-check` |
 
 Options marked new below came with the modules; the others were there before and are listed so
 that every option has one place.
@@ -170,8 +170,23 @@ Not yet: the verifier stop of the report.
 ### Workspace
 
 `--workspace` names the folder every seat shares. Nothing stands between a seat and that folder.
-A landing gate (a candidate is accepted only if a measure does not fall) is not in `goal run`
-yet; tools built on it add their own.
+
+New: `--workspaces own [--merge-check <command>]` gives each seat its own copy of that folder (a
+whole copy, built files and `.git` too, beside it in `<workspace>.seats/`), and makes a turn a
+transaction. When a seat's turn starts, what has been merged into the shared folder since is merged
+into its copy (a conflict stays in its files, between git's markers, and the turn starts by saying
+so). When the turn ends, the runner commits what the seat changed and merges it into the shared
+folder, one merge at a time. A merge that conflicts, or after which `--merge-check` fails in the
+shared folder, is undone and said to that seat alone, by name, so it hears it even while its DONE
+stands; one that goes in is in the shared folder's git history, which every copy takes in. A copy
+takes in only what merged and passed (`refs/sharednet/main`), never a merge still being checked.
+At the end, every seat's last turn is merged like any other, each seat's last state is kept as
+`refs/seats/<seat>` in the shared folder's repository, and the copies are removed. The shared
+folder stays where it was, so checks, snapshots and scores read it as before. Every merge is a line
+of `merges.ndjson` in the record: the outcome (`merged`, `nothing`, `conflict`, `unresolved`,
+`check_failed`, `refused`), the files, git's or the command's words, and the time it waited for the
+merges before it and spent in the check. Git runs in the checks' container, as the seats' user, so
+the image needs git and the folder must be a git repository with a commit.
 
 ## Presets
 
@@ -203,6 +218,7 @@ with `index.ts` holding their defaults, the run record and the environment a sea
 | `protocol.ts` | `--message-schema` | Board |
 | `information.ts` | `--probe` | Team |
 | `standing.ts` | `--claims standing` | Stop (and Activation for standing seats) |
+| `workspaces.ts` | `--workspaces`, `--merge-check` | Workspace |
 
 ## Rules for adding an option
 

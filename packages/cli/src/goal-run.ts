@@ -9,6 +9,7 @@ import { ACTIVITY_HELP, TASK_BOARD_HELP, TASK_JUDGE_HELP, keepsBoard, renderActi
 import { ClaimBoard, QUIET_MS, restingNote, standingRule, type Claims } from "./modules/standing.ts";
 import { seatLabel } from "./modules/team.ts";
 import { reachable, topologyHelp } from "./modules/topology.ts";
+import { SeatWorkspaces, workspacesRule, type Merge } from "./modules/workspaces.ts";
 import { TASK_HELP, MENTION_HELP, TASK_PROFILE, TASK_HOOK, TASK_HOOK_SETTINGS } from "./task-guard.ts";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -236,6 +237,8 @@ WORKDIR /workspace
 const AGENT_USER = "node";
 const AGENT_USER_PATTERN = /^(?:[a-z_][a-z0-9_-]{0,31}|[0-9]{1,10}(?::[0-9]{1,10})?)$/;
 const CONTAINER_WORKSPACE = "/workspace";
+/** Where the checks' container sees the seats' own copies of the workspace (`--workspaces own`). */
+const SEATS_DIR = "/seats";
 const CONTAINER_HOMES = "/home/agents";
 const CONTAINER_CLI = "/opt/sharednet";
 const CONTAINER_CODEX_AUTH = "/run/codex/auth.json";
@@ -663,6 +666,7 @@ export function moduleHelp(seat: string, names: readonly string[], modules: Harn
     ...topologyHelp(seat, names, modules.topology),
     ...(modules.messageSchema === "sbar" ? [SBAR_HELP] : []),
     ...(modules.probe ? [PROBE_HELP] : []),
+    ...(modules.workspaces ? [workspacesRule(modules.workspaces)].filter((rule): rule is string => rule !== null) : []),
   ];
 }
 
@@ -1045,6 +1049,8 @@ export async function runGoal(
   const sleep = dependencies.sleep ?? ((ms: number) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)));
   const checks = containerName(input.roomId);
   const containers = runContainers(input.roomId, plan.agents);
+  /** `--workspaces own`: beside the workspace, one copy of it per seat. */
+  const seatsDir = `${plan.workspace}.seats`;
   const turnLimitSeconds = input.turnLimitMs === undefined ? null : Math.round(input.turnLimitMs / 1000);
   const base = input.baseUrl;
   const user = plan.agentUser ?? AGENT_USER;
@@ -1151,7 +1157,7 @@ export async function runGoal(
     containerName(input.roomId, seat.name),
     ...(isolated ? ["--network", names.network] : ["--add-host", "host.docker.internal:host-gateway"]),
     "--volume",
-    `${plan.workspace}:${CONTAINER_WORKSPACE}`,
+    `${seatWorkspaces ? join(seatsDir, seat.name) : plan.workspace}:${CONTAINER_WORKSPACE}`,
     "--volume",
     `${plan.cli.root}:${CONTAINER_CLI}:ro`,
     ...(live ? ["--volume", `${live}:${RUNNER_VIEW_DIR}:ro`] : []),
@@ -1160,8 +1166,8 @@ export async function runGoal(
     "sleep",
     "infinity",
   ]);
-  /** The checks' container: the image and the shared workspace, and nothing an Agent installed or holds. */
-  const startChecks = () => docker(["run", "--detach", "--name", checks, ...(isolated ? ["--network", names.network] : []), "--volume", `${plan.workspace}:${CONTAINER_WORKSPACE}`, plan.image, "sleep", "infinity"]);
+  /** The checks' container: the image and the shared workspace, and nothing an Agent installed or holds; with own workspaces, the seats' copies too. */
+  const startChecks = () => docker(["run", "--detach", "--name", checks, ...(isolated ? ["--network", names.network] : []), "--volume", `${plan.workspace}:${CONTAINER_WORKSPACE}`, ...(seatWorkspaces ? ["--volume", `${seatsDir}:${SEATS_DIR}`] : []), plan.image, "sleep", "infinity"]);
   /** An isolated run's internal network and its gateway, the network's one way out; up before any Agent starts. */
   const startGateway = async () => {
     const created = await docker(["network", "create", "--internal", names.network]);
@@ -1261,11 +1267,31 @@ export async function runGoal(
     return docker(["exec", ...(options.input === undefined ? [] : ["--interactive"]), "--user", user, "--workdir", CONTAINER_WORKSPACE, ...environment, seat ? containerName(input.roomId, seat.name) : checks, ...command], options);
   };
 
+  // --workspaces own: git runs in the checks' container, as the seats' user, on main (/workspace) and every copy (/seats).
+  const ownWorkspaces = modules.workspaces?.kind === "own" ? modules.workspaces : null;
+  const seatWorkspaces = ownWorkspaces
+    ? new SeatWorkspaces((script) => exec(null, ["sh", "-c", script]), { main: CONTAINER_WORKSPACE, seats: SEATS_DIR }, { mergeCheck: ownWorkspaces.mergeCheck, now: () => dependencies.now().getTime() })
+    : null;
+  /** A turn's merge, in the record; one that did not go in is said to its seat by name, so it hears it even while its DONE stands. */
+  const merged = async (seat: SeatRecord, merge: Merge, tell: boolean) => {
+    await appendFile(join(input.out, "merges.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), ...merge })}\n`);
+    const told = tell ? SeatWorkspaces.told(merge, ownWorkspaces?.mergeCheck ?? null) : null;
+    if (!told) return;
+    try {
+      await client.request("POST", `/rooms/${encodeURIComponent(input.roomId)}/owner-messages`, apiKey, { content: told, as: "runner" });
+    } catch (error) {
+      log(`goal: ${seat.name}'s unmerged turn was not said in the Room (${error instanceof CliError ? error.code : "error"})\n`);
+    }
+  };
+
   /** The checks' container, then each Agent's container and seat; a start that fails closes the Room it opened. */
   const setUp = async () => {
     if (isolated) await startGateway();
+    if (seatWorkspaces) await mkdir(seatsDir, { recursive: true });
     const checker = await startChecks();
     if (checker.code !== 0) throw localError("container_failed", `The checks' container did not start: ${checker.stderr.trim()}`);
+    // --workspaces own: each seat's copy of the workspace, made before its container mounts it.
+    if (seatWorkspaces) await seatWorkspaces.prepare(records.map((seat) => seat.name));
     // Isolated, each container forwards its loopback to the gateway; otherwise only a development service is forwarded, to this machine.
     const port = isolated ? GATEWAY_PORTS.sharednet : loopbackPort(base);
     const forwardTo = isolated ? [GATEWAY_ALIAS] : [];
@@ -1622,11 +1648,14 @@ export async function runGoal(
         upAgain(seat);
       };
       while (!ended) {
+        // --workspaces own: a turn starts from what the others have merged, and what it changed is merged when it ends.
+        const takenIn = seatWorkspaces ? await seatWorkspaces.takeIn(seat.name) : null;
         busy.add(seat.name);
-        const { failed, started } = await runTurn(seat, prompt, wake).finally(() => {
+        const { failed, started } = await runTurn(seat, takenIn ? `${takenIn}\n\n${prompt}` : prompt, wake).finally(() => {
           busy.delete(seat.name);
           if (board) idleSince = dependencies.now().getTime();
         });
+        if (seatWorkspaces && !ended) await merged(seat, await seatWorkspaces.give(seat.name, seat.turns), true);
         // A wake is acknowledged when its turn has happened: a failed turn keeps it, with its prompt, for the next try.
         if (!failed && wake?.wake_id) await exec(seat, ["sharednet", "ack", wake.wake_id, "--json"]);
         if (taken) {
@@ -1767,11 +1796,17 @@ export async function runGoal(
       },
     );
     ended = true;
-    // Stopping the containers ends every turn and every wait still running.
-    await docker(["stop", "--time", "5", ...containers]);
+    // Stopping the containers ends every turn and every wait still running; with own workspaces the checks' container stays for the last merges.
+    await docker(["stop", "--time", "5", ...(seatWorkspaces ? containers.filter((name) => name !== checks) : containers)]);
     await Promise.all(seats);
     await probing;
     await tabling;
+    if (seatWorkspaces) {
+      // Each seat's last turn, cut by the end or not, is merged like any other; then each seat's last state is kept and its copy removed.
+      for (const seat of records) await merged(seat, await seatWorkspaces.give(seat.name, seat.turns), false);
+      await seatWorkspaces.finish(records.map((seat) => seat.name));
+      await docker(["stop", "--time", "5", checks]);
+    }
 
     // Each Agent's own trace is its home: Codex keeps sessions in ~/.codex, Claude Code in ~/.claude.
     for (const seat of records) {
