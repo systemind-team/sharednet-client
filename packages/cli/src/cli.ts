@@ -10,7 +10,7 @@ import { CliError, asCliError, localError } from "./errors.ts";
 import { READ_OPTIONS, isGuestVerb, messageQueryFrom, runGuestVerb, type CommandRunner, type GuestDependencies } from "./guest.ts";
 import { login } from "./login.ts";
 import { goalExport, goalWatch, parseUntilList, readGoalFile, startGoal, withRequestLimit } from "./goal.ts";
-import { readResumeSource } from "./goal-resume.ts";
+import { joinRecords, readResumeSource } from "./goal-resume.ts";
 import { REASONING_EFFORTS, cliPackage, codexApi, discoverCodeProvenance, dockerRunner, isolationNames, parseAgents, parseDisallowedTools, prepareRun, runContainers, runGoal, type CodeProvenance, type DockerRunner, type MessageRouting, type ReasoningEffort } from "./goal-run.ts";
 import { assertServeDemoGoalUnaddressed, parseServeDemoAgents, runServeGoalDemo, type ServeKickoff } from "./goal-serve-demo.ts";
 import { assertGoalRunHarnessAgentCount, getHarnessModeSpec, resolveGoalRunHarnessMode, resolveRuntimeHarnessMode, type RuntimeHarnessResolution } from "./harness-modes.ts";
@@ -111,7 +111,7 @@ interface ParsedArguments {
 }
 
 /** Options that may be given more than once: a goal has as many end triggers as it needs. */
-const repeatableOptionNames = new Set(["until", "agent"]);
+const repeatableOptionNames = new Set(["until", "agent", "resume-from"]);
 
 const optionValueNames = new Set([
   "after",
@@ -723,13 +723,13 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   }
   // The board view keeps the open board; board routing routes by it.
   if (keepsBoard(modules.activityView) && modules.taskBoard !== "open") throw localError("invalid_arguments", `--activity-view=${modules.activityView} keeps the open board: add --task-board open.`);
-  if (modules.startFrom && (modules.workspaces?.kind === "own" || parsed.options.has("resume-from"))) throw localError("invalid_arguments", "--start-from starts a fresh shared workspace: it does not go with --workspaces own or --resume-from.");
+  if (modules.startFrom && modules.workspaces?.kind === "own") throw localError("invalid_arguments", "--start-from starts a fresh shared workspace: it does not go with --workspaces own.");
   if (messageRouting === "board" && !keepsBoard(modules.activityView)) throw localError("invalid_arguments", "--message-routing board routes by the board: add --activity-view=board.");
   if (messageRouting === "view" && !keepsBoard(modules.activityView)) throw localError("invalid_arguments", "--message-routing view routes by what each seat is doing: add --activity-view=own.");
   if (parsed.positionals.length !== 1) {
     throw localError(
       "invalid_arguments",
-      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model] [--agent claude-code[:model]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing]] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board|view] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board|own]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--workspaces shared|own [--merge-check <command>]] [--tmp container|turn] [--start-from <name>=<patch>,... [--start-check <command>]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
+      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model] [--agent claude-code[:model]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing]] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board|view] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board|own]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--workspaces shared|own [--merge-check <command>]] [--tmp container|turn] [--start-from <name>=<patch>,... [--start-check <command>]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir>[:<seat>,...] ... [--earlier-rooms <file>]] [--room <room id>]",
     );
   }
   const agents = parseAgents(parsed.repeated.get("agent") ?? []);
@@ -811,17 +811,27 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
       throw localError("invalid_arguments", `--earlier-rooms ${earlierRooms} is not a file in the workspace; name it from the workspace's root, such as PREVIOUS_ROOM.md.`);
     }
   }
-  const resume = resumeFrom === undefined ? undefined : { source: await readResumeSource(resolvePathFrom(dependencies.cwd, resumeFrom)), earlierRooms: earlierRooms ?? null };
+  // `--resume-from <record>` takes up the seats of the same names; `--resume-from <record>:<seat>,…`, once per record, the seats listed, in order.
+  const resumeParts = await Promise.all((parsed.repeated.get("resume-from") ?? []).map(async (raw) => {
+    const listed = /^(.+):([A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*)$/u.exec(raw);
+    return { source: await readResumeSource(resolvePathFrom(dependencies.cwd, listed ? listed[1]! : raw)), seats: listed ? listed[2]!.split(",") : null };
+  }));
+  if (resumeParts.length > 1 && resumeParts.some((part) => part.seats === null)) throw localError("invalid_arguments", "--resume-from is given once, or once per record with the seats it takes up: <record>:<seat>,<seat>.");
+  const resume = resumeParts.length === 0 ? undefined : {
+    source: resumeParts[0]!.seats === null ? resumeParts[0]!.source : joinRecords(resumeParts.map((part) => ({ source: part.source, seats: part.seats! })), agents),
+    earlierRooms: earlierRooms ?? null,
+  };
   // A Room of the owner's that already exists, for this Goal to be said in: the next goal of that Room.
   const sameRoom = option(parsed, "room");
   if (sameRoom !== undefined) {
     if (!/^rom_[A-Za-z0-9]{6,40}$/.test(sameRoom)) throw localError("invalid_arguments", "--room names a Room of yours by its id, such as rom_AbCdEf1234.");
     if (type === "compiled") throw localError("invalid_arguments", "--room is for plain board Rooms.");
     if (parsed.options.has("name")) throw localError("invalid_arguments", "--name names a new Room; with --room the Goal is said in a Room that exists.");
+    if (resumeParts.length > 1) throw localError("invalid_arguments", "--room says the next goal in one earlier Room; seats taken up from several records start in a new one.");
   }
   const requestedOut = option(parsed, "out");
   const outputRoot = resolvePathFrom(dependencies.cwd, requestedOut ?? "runs");
-  if (resume && requestedOut !== undefined && outputRoot === resume.source.record) {
+  if (resume && requestedOut !== undefined && resumeParts.some((part) => part.source.record === outputRoot)) {
     throw localError("invalid_arguments", "--out is where this run's record goes; it cannot be the record --resume-from reads.");
   }
   await preflightGoalOutput(outputRoot);

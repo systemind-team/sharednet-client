@@ -363,7 +363,7 @@ describe("reach: forming a group from the account CLI", () => {
     const malformed = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--start-from", "D"], []);
     expect(malformed.stderr.join(" ")).toContain("--start-from is <name>=<patch file>");
     const own = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--start-from", "D=package.json", "--workspaces", "own"], []);
-    expect(own.stderr.join(" ")).toContain("does not go with --workspaces own or --resume-from");
+    expect(own.stderr.join(" ")).toContain("--start-from starts a fresh shared workspace: it does not go with --workspaces own.");
     expect([lone.requests, malformed.requests, own.requests]).toEqual([[], [], []]);
   });
 
