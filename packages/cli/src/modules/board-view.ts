@@ -346,12 +346,17 @@ export class OwnView extends BoardView {
 export function rendezvous(id: number, names: readonly string[]): string | null {
   let best: string | null = null, top = -1;
   for (const name of names) {
-    let hash = 0x811c9dc5;
-    for (const char of `${id}:${name}`) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193);
-    hash = Math.imul(hash ^ (hash >>> 16), 0x85ebca6b);
-    hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35);
-    const weight = (hash ^ (hash >>> 16)) >>> 0;
+    const weight = rendezvousHash(id, name);
     if (weight > top) [best, top] = [name, weight];
   }
   return best;
+}
+
+/** The 32-bit hash rendezvous ranks names by for item `id`. */
+export function rendezvousHash(id: number, name: string): number {
+  let hash = 0x811c9dc5;
+  for (const char of `${id}:${name}`) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193);
+  hash = Math.imul(hash ^ (hash >>> 16), 0x85ebca6b);
+  hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35);
+  return (hash ^ (hash >>> 16)) >>> 0;
 }

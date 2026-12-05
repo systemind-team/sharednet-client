@@ -6,6 +6,7 @@ import { SBAR_HELP, renderRequests, requestsFor } from "./modules/protocol.ts";
 import { RUNNER_VIEW_DIR, RUNNER_VIEW_EVERY_MS, RUNNER_VIEW_HELP, RoomLog, RunnerView, WORKSPACE_ALIASES } from "./modules/runner-view.ts";
 import { BOARD_VIEW_EVERY_MS, BOARD_VIEW_HELP, BoardView, OWN_VIEW_HELP, OwnView } from "./modules/board-view.ts";
 import { ACTIVITY_HELP, TASK_BOARD_HELP, TASK_JUDGE_HELP, keepsBoard, renderActivity } from "./modules/state.ts";
+import { overdue, overdueLine } from "./modules/escalate.ts";
 import { ClaimBoard, QUIET_MS, restingNote, standingRule, type Claims } from "./modules/standing.ts";
 import { seatLabel } from "./modules/team.ts";
 import { reachable, topologyHelp } from "./modules/topology.ts";
@@ -1318,6 +1319,25 @@ export async function runGoal(
     }
   };
 
+  /** --escalate: an item held OVERDUE_MS and not done is named once, by the runner, to an agent on no item that outweighs everyone on it. */
+  const escalated = new Set<number>();
+  const modelOf = (name: string) => records.find((seat) => seat.name === name)?.model ?? null;
+  const escalate = async (board: BoardView) => {
+    const weights = modules.escalate;
+    if (!weights) return;
+    const state = board.json();
+    for (const { item, to } of overdue(state, (name) => weights.get(modelOf(name) ?? "") ?? 1, escalated)) {
+      escalated.add(item.id);
+      const line = overdueLine(item, to, (name) => seatLabel({ name, model: modelOf(name) }, "models"), state.at);
+      await appendFile(join(input.out, "escalations.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), item: item.id, to, on: [item.holder, ...item.helpers], held_ms: state.at - item.since })}\n`);
+      try {
+        await client.request("POST", `/rooms/${encodeURIComponent(input.roomId)}/owner-messages`, apiKey, { content: line, as: "runner" });
+      } catch (error) {
+        log(`goal: T${item.id} was not named to ${to} in the Room (${error instanceof CliError ? error.code : "error"})\n`);
+      }
+    }
+  };
+
   /** The checks' container, then each Agent's container and seat; a start that fails closes the Room it opened. */
   const setUp = async () => {
     if (isolated) await startGateway();
@@ -1803,6 +1823,7 @@ export async function runGoal(
               await rename(join(live, `${name}.tmp`), join(live, name));
             }
           }
+          await escalate(boardView);
         } else await writeFile(join(live, "activity.md"), view.table());
         const every = boardView ? BOARD_VIEW_EVERY_MS : RUNNER_VIEW_EVERY_MS;
         for (let waited = 0; waited < every && !ended; waited += 5_000) await sleep(Math.min(5_000, every - waited));
