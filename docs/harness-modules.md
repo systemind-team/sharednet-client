@@ -227,8 +227,10 @@ New: `--view names` is one module for what each seat is shown and whom a record 
   checks' container as the run starts (what git tracks or does not ignore), and the names agents claim. One rule matches
   them: a name covers every path that holds it as whole parts in a row, anywhere (`lib/system` covers `lib/system/io.nim`,
   `bace` covers `work/codex-3/bace/out.csv`, `io` does not cover `io.nim`). A seat's own `sharednet task claim` reads the
-  claim's words in the tree, listed in its own container: the first word that lands there (a path first) is the name, whole
-  when it lands in one place; the other words are a note. Landing in several places, the word covers them all and the reply
+  claim's words in the tree, listed in its own container: the first word that reads as a path (a `/` or a `.ext`) and lands
+  there, or a plain word that is the whole claim (`bace`, `config`), is the name, whole when it lands in one place; the other
+  words are a note. In a sentence a plain word stays a word: in the 12-04 records, "Audit compiler front-end" would have put
+  22 seats on all of `compiler/`. Landing in several places, the word covers them all and the reply
   lists each with its files. A claim under a claimed name is a part of it: that is how a team splits work, as finely as it
   likes. Nothing is refused: a claim of a name others are on puts the seat on it with them (as `--activity-view=own`).
 - **What the runner sees.** Writes, from the seats' streams as before, and opens: the paths a command names (Codex's commands,

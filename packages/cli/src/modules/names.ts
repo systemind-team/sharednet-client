@@ -93,14 +93,15 @@ export class Tree {
 }
 
 /**
- * What a claim names: the first word of its text that lands in the tree (a word with a `/` or a `.` first, then a plain word).
- * Landing in one place, the name is that place's whole path; in several, the word itself, which covers them all. The other
- * words are a note. A text with no word in the tree is a name of the agent's own.
+ * What a claim names: the first word of its text that reads as a path (a `/` or a `.ext`) and lands in the tree, or a plain word
+ * that is the whole claim (`bace`, `config`): in a sentence, a plain word is a word ("compile", "compiler") more often than the
+ * directory of that name. Landing in one place, the name is that place's whole path; in several, the word itself, which covers
+ * them all. The other words are a note. A text with no such word is a name of the agent's own.
  */
 export function resolve(text: string, tree: Tree): { name: string; places: Array<{ place: string; files: number }>; note: string } {
   const words = text.trim().split(/\s+/u).filter(Boolean);
-  const pathLike = (word: string) => /[/.]/u.test(normal(word) ?? "");
-  for (const word of [...words.filter(pathLike), ...words.filter((word) => !pathLike(word))]) {
+  const pathLike = (word: string) => /\/|\.\w/u.test(normal(word) ?? "");
+  for (const word of words.length === 1 ? words : words.filter(pathLike)) {
     const name = normal(word);
     const places = name ? tree.places(name) : [];
     if (!places.length) continue;

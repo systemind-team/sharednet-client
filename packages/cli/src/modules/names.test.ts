@@ -36,12 +36,14 @@ describe("the name tree", () => {
     expect(tree.children("lib")).toEqual(["lib/pure", "lib/system", "lib/tests"]);
   });
 
-  it("reads a claim's first word in the tree as its name, a path first; landing once, its whole path; the rest a note", () => {
+  it("reads a claim's first path in the tree as its name, or a plain word that is the whole claim; landing once, its whole path; the rest a note", () => {
     expect(resolve("Audit strutils.nim", tree)).toEqual({ name: "lib/pure/strutils.nim", places: [{ place: "lib/pure/strutils.nim", files: 1 }], note: "Audit" });
     // Two places: the word covers both, and the claim is told of each.
-    expect(resolve("Audit the config package", tree)).toMatchObject({ name: "config", note: "Audit the package" });
-    expect(resolve("Audit the config package", tree).places).toHaveLength(2);
-    // A path wins over a plain word that comes before it.
+    expect(resolve("config", tree)).toMatchObject({ name: "config", note: "" });
+    expect(resolve("config", tree).places).toHaveLength(2);
+    expect(resolve("config/", tree)).toMatchObject({ name: "config" });
+    // In a sentence a plain word is a word, not the directory of that name; a path is a path wherever it stands.
+    expect(resolve("Audit the config package", tree)).toEqual({ name: "Audit the config package", places: [], note: "" });
     expect(resolve("config in plumbing/format", tree)).toMatchObject({ name: "plumbing/format", note: "config in" });
     // No word in the tree: a name of the agent's own.
     expect(resolve("Write the summary", tree)).toEqual({ name: "Write the summary", places: [], note: "" });
