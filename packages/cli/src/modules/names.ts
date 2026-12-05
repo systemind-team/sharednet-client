@@ -112,13 +112,18 @@ export function resolve(text: string, tree: Tree): { name: string; places: Array
 
 /**
  * The paths a command points at: each word of it that is a file or directory of the tree. A command over the whole tree
- * (`grep -r x .`, `go test ./...`) points at nothing, and neither does a path outside the workspace.
+ * (`grep -r x .`, `go test ./...`) points at nothing, and neither does a path outside the workspace. What a seat says or
+ * claims (`sharednet say "… lib/x.go …"`) is not looking at a file: that part of a command is passed over.
  */
 export function pointedAt(command: string, tree: Tree, roots: readonly string[] = ["/workspace"]): string[] {
   const paths = new Set<string>();
-  for (const word of command.split(/[\s|&;<>()=]+/u)) {
-    const path = normal(word, roots);
-    if (path && tree.has(path)) paths.add(path);
+  for (const part of command.split(/&&|\|\||[;|\n]/u)) {
+    const words = part.split(/[\s&<>()=]+/u).filter(Boolean);
+    if (words.slice(0, 3).some((word) => word.replace(/^["'`]+/u, "") === "sharednet")) continue;
+    for (const word of words) {
+      const path = normal(word, roots);
+      if (path && tree.has(path)) paths.add(path);
+    }
   }
   return [...paths];
 }

@@ -136,9 +136,13 @@ export class NamesView extends RunnerView {
     return [...new Set([...this.claimed(seat), ...this.lately(now).filter((write) => write.seat === seat).map((write) => write.path)])];
   }
 
-  /** Whether a seat is on name `name`: it claimed a name that covers it, or wrote under it in the window. */
+  /**
+   * Whether a seat is on name `name` for what reaches it: it claimed a name that covers it, or wrote under it in the window. With
+   * own copies (`--workspaces own`) a write stays in its writer's copy until its turn merges, and git tells a conflict to that
+   * seat alone, so writes put no one on a name there (as view routing, 65d2313): claims do.
+   */
   isOn(seat: string, name: string, now = this.options.now()): boolean {
-    return this.claimed(seat).some((mine) => covers(mine, name)) || this.lately(now).some((write) => write.seat === seat && covers(name, write.path));
+    return this.claimed(seat).some((mine) => covers(mine, name)) || (!this.options.ownCopies && this.lately(now).some((write) => write.seat === seat && covers(name, write.path)));
   }
 
   /**

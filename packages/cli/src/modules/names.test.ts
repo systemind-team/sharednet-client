@@ -54,6 +54,8 @@ describe("the name tree", () => {
     expect(pointedAt("go test ./...", tree)).toEqual([]);
     expect(pointedAt("cat /tmp/lib/pure/os.nim", tree)).toEqual([]);
     expect(pointedAt("rg config", tree)).toEqual(["config"]);
+    // Saying or claiming a path is not looking at it.
+    expect(pointedAt(`/bin/bash -lc 'sharednet say "lib/pure/os.nim is off" && cat doc/intro.md; sharednet task claim compiler/sem.nim'`, tree)).toEqual(["doc/intro.md"]);
     expect(commandOf(JSON.stringify({ type: "item.started", item: { type: "command_execution", command: "bash -lc 'cat lib/pure/os.nim'" } }))).toBe("bash -lc 'cat lib/pure/os.nim'");
     expect(commandOf(JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read", input: { file_path: "/workspace/doc/intro.md" } }, { type: "tool_use", name: "Edit", input: { file_path: "/workspace/x" } }] } }))).toBe("/workspace/doc/intro.md");
     expect(commandOf(JSON.stringify({ type: "item.completed", item: { type: "file_change", changes: [] } }))).toBeNull();

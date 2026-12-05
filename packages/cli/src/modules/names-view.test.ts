@@ -16,10 +16,10 @@ const write = (path: string) => JSON.stringify({ type: "item.completed", item: {
 const run = (command: string) => JSON.stringify({ type: "item.started", item: { type: "command_execution", command } });
 const post = (name: string, content: string) => ({ content, sender: { member_id: member(name), name } });
 
-function team(seats: Array<[string, string]>, files = FILES) {
+function team(seats: Array<[string, string]>, files = FILES, ownCopies = false) {
   const clock = { now: 0 }, standing = new Set<string>();
   const view = new NamesView(seats.map(([name, model]) => ({ name, member_id: member(name), model })), {
-    now: () => clock.now, isClaim: (text) => /^DONE\b/.test(text), stands: (name) => standing.has(name), workspaces: ["/workspace"], files, effort: "xhigh",
+    now: () => clock.now, isClaim: (text) => /^DONE\b/.test(text), stands: (name) => standing.has(name), workspaces: ["/workspace"], files, effort: "xhigh", ownCopies,
   });
   return { view, clock, standing };
 }
@@ -55,6 +55,19 @@ describe("who is on a name", () => {
     expect(view.touches("luna-2", post("astra-1", "half done, back soon"))).toBe(false);
     // A merge of these paths is told to those on them, never to the seat whose turn it was.
     expect(view.onPaths(["lib/system/io.nim", "config/config.go"], "luna-2")).toEqual(["luna-1"]);
+  });
+
+  it("with own copies, ties seats by their claims only: a write is its writer's until its turn merges", () => {
+    const { view } = team([["luna-1", "luna"], ["luna-2", "luna"], ["luna-3", "luna"]], FILES, true);
+    view.harness("luna-1", write("lib/system/io.nim"));
+    view.harness("luna-2", write("lib/system/io.nim"));
+    view.room(line("luna-3", taskMessage("claim", "lib/system")));
+    // Two seats mending the same file in their own copies are not handed each other's posts; the claimant is.
+    expect(["luna-2", "luna-3"].filter((seat) => view.touches(seat, post("luna-1", "fixed it, check io.nim")))).toEqual(["luna-3"]);
+    expect(["luna-2", "luna-3"].filter((seat) => view.touches(seat, post("luna-1", "half done")))).toEqual(["luna-3"]);
+    expect(view.onPaths(["lib/system/io.nim"], "luna-1")).toEqual(["luna-3"]);
+    // A seat writing is still on something, so it is offered nothing.
+    expect(view.offer().map((offer) => offer.seat)).toEqual([]);
   });
 });
 
