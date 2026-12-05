@@ -30,6 +30,8 @@ export class ClaimBoard {
   private readonly standing = new Set<string>();
   /** Goes up whenever a claim starts or stops standing. */
   version = 0;
+  /** Told the seat each time a claim of its is seen to stand (islands join on it). */
+  claimed: ((name: string) => void) | null = null;
 
   constructor(seats: ReadonlyArray<{ name: string; member_id?: string | null }>) {
     this.seats = new Map(seats.flatMap((seat) => (seat.member_id ? [[seat.member_id, seat.name] as const] : [])));
@@ -48,7 +50,13 @@ export class ClaimBoard {
     if (!isClaim(line.content)) return null;
     if (!this.standing.has(name)) this.version += 1;
     this.standing.add(name);
+    this.claimed?.(name);
     return "claim";
+  }
+
+  /** The runner takes these seats' claims back: they rest no more, and claim again when they believe the goal is met. */
+  drop(names: Iterable<string>): void {
+    for (const name of names) if (this.standing.delete(name)) this.version += 1;
   }
 
   stands(name: string): boolean {

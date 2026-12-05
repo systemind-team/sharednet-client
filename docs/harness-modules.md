@@ -91,10 +91,14 @@ Not yet: resuming seats on a timer.
 - `--mention-gate`: addressed delivery. If posts that name a seat are waiting unseen when it
   tries to post, its post is held back, it is given those posts, and it posts again or revises.
   It also makes `mentions` the default routing.
-- New: `--topology islands:<K>` deals the seats round-robin into K islands. A post reaches the
-  sender's own island and crosses to the others only when it names someone there with `@name` or
-  starts with `[share]`. Lines from the runner reach everyone, and the Room's history stays
-  whole: `sharednet read` still shows every post.
+- New: `--topology islands:<K>` deals the seats into K islands, each model's seats in turn, round-robin,
+  so every model is spread as evenly as its count allows. A post reaches the sender's own island and
+  crosses to another only when it names someone there with `@name`. Lines from the runner reach
+  everyone, and the Room's history stays whole: `sharednet read` still shows every post. With
+  `--workspaces own` each island has its own main (Workspace). With `--claims standing`, once every
+  agent on two islands has a standing claim, the two become one island: the runner merges their mains,
+  takes back their claims, and names them all in one line that says what came in (`islands.ndjson`).
+  The Room ends as before, when every claim stands, which is then on one island.
 - New: `--activity-view` ends every wake with who is in a turn, who is idle and who holds which
   task, from the runner's own record of turns and from the task acts, not from what anyone said.
 - New: `--activity-view=board` (with `--task-board open`): the board as the runner keeps it, for a
@@ -195,7 +199,14 @@ At the end, a seat's last turn that ended by itself is merged like any other; on
 cut short is half done, and is committed in its copy but not merged. Each seat's last state is kept
 as `refs/seats/<seat>` in the shared folder's repository; then the volumes and the layers are removed
 (a run that fails before that keeps the layers). The shared
-folder stays where it was, so checks, snapshots and scores read it as before. Every merge is a line
+folder stays where it was, so checks, snapshots and scores read it as before. With
+`--topology islands:<K>`, each island has its own main, `refs/sharednet/island-<n>`: a seat takes in
+and merges into its island's, and the shared folder's tree is whichever island merged last. Two islands
+that become one are merged file by file into the lower-numbered one: a file only the other changed
+comes in as it left it, a file both changed keeps the lower island's version, and with `--merge-check`
+the other's files come in only if the check passes after them; either way the other's main is the
+merge's second parent, so `git show <its head>:<file>` shows its version. At the end of the run,
+islands still apart are joined the same way into island 1, and the shared folder is left at it. Every merge is a line
 of `merges.ndjson` in the record: the outcome (`merged`, `nothing`, `conflict`, `unresolved`,
 `check_failed`, `refused`, `cut`), the files, git's or the command's words, the time it waited for the
 merges before it, spent in the check, and took in all. Git runs in the checks' container, as the seats' user, so

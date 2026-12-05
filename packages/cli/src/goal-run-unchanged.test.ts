@@ -232,7 +232,9 @@ describe("goal run without --resume-from is what it was", () => {
       turnCommand(seats[1]!, "session-1", "off", 1_200, null, {}, ["ScheduleWakeup"]),
     ];
     if (process.env.SHAREDNET_PRINT_PINS) console.log(`PIN prompts: ${sha(JSON.stringify(prompts))}\nPIN commands: ${sha(JSON.stringify(commands))}`);
-    expect(sha(JSON.stringify(prompts))).toBe("696c3fa7a5839a665461fa18149fa424be1874ca9846461db4c4ce7ad1fa831e");
+    // Moved on 2026-12-05 by islands without [share]: of these prompts only the one with `--topology islands:2` differs, and
+    // only in the sentence on what crosses islands.
+    expect(sha(JSON.stringify(prompts))).toBe("bd6d05315be6d9a9e948ec529b22ff2a7fed34bd8c71b04e257d63e8a5ba3316");
     expect(sha(JSON.stringify(commands))).toBe("2bd6a3b9f816ff796cf4e88c65b02a4b140dac9e02d8ac91857d0fa007b5e192");
   });
 });

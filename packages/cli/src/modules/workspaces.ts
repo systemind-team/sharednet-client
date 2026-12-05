@@ -7,6 +7,11 @@
  * half-done or broken state reaches anyone else's tree: what reaches main is whole turns that merged (and passed); a
  * turn the end of the run cuts short is kept with its seat, not merged.
  *
+ * With islands (`--topology islands:K`), each island has a main of its own, `refs/sharednet/island-<n>` in the shared
+ * workspace's repository: a seat takes in and merges into its island's, and main's tree is whichever island merged last.
+ * When two islands become one, `join` merges one's main into the other's file by file; at the end of the run, islands still
+ * apart are joined the same way into the lowest, and main is left at it.
+ *
  * Nothing here reads what the files say: it is git and the task's own command, so it is the same for a bug hunt, a
  * kernel race or a data task. The shared workspace stays where it was, so a check, a snapshot or a score of the run reads
  * main as before. Off by default (`shared`: every seat mounts the one workspace, as before).
@@ -60,10 +65,14 @@ export function workspacesRule(workspaces: Workspaces): string | null {
 
 /** Where main's last good state is kept: what has merged (and passed the check). A copy takes in this, not main's HEAD mid-merge. */
 export const MAIN_REF = "refs/sharednet/main";
+/** An island's main (`--topology islands:K`); islands are numbered from 0 here and from 1 to the seats. */
+export const islandRef = (island: number) => `refs/sharednet/island-${island + 1}`;
 
 export type MergeOutcome = "merged" | "nothing" | "conflict" | "refused" | "unresolved" | "check_failed" | "cut";
 export interface Merge { seat: string; turn: number; outcome: MergeOutcome; files: string[]; output: string; wait_ms: number; check_ms: number; total_ms: number }
 export type Shell = (script: string) => Promise<{ code: number; stdout: string; stderr: string }>;
+/** One island's main merged into another's: the files that came in, those both changed (kept as `into` had them), and `from`'s head. */
+export interface IslandJoin { into: number; from: number; outcome: "merged" | "check_failed"; head: string; taken: string[]; both: string[]; output: string }
 
 const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 const lines = (text: string) => text.split("\n").map((line) => line.trim()).filter(Boolean);
@@ -80,11 +89,20 @@ export class SeatWorkspaces {
   private readonly sh: Shell;
   private readonly paths: { main: string; seats: string };
   private readonly options: { mergeCheck: string | null; now: () => number };
+  /** Each seat's island, with islands; it changes only inside a join, so a turn never merges into an island being joined. */
+  private readonly island: Map<string, number> | null;
 
-  constructor(sh: Shell, paths: { main: string; seats: string }, options: { mergeCheck: string | null; now: () => number }) {
+  constructor(sh: Shell, paths: { main: string; seats: string }, options: { mergeCheck: string | null; now: () => number; islands?: ReadonlyMap<string, number> }) {
     this.sh = sh;
     this.paths = paths;
     this.options = options;
+    this.island = options.islands ? new Map(options.islands) : null;
+  }
+
+  /** Where the seat's turns merge and what it takes in: its island's main, or main. */
+  private ref(seat: string): string {
+    const at = this.island?.get(seat);
+    return at === undefined ? MAIN_REF : islandRef(at);
   }
 
   copy(seat: string): string {
@@ -95,6 +113,7 @@ export class SeatWorkspaces {
   async prepare(): Promise<void> {
     const marked = await this.git(this.paths.main, ["update-ref", MAIN_REF, "HEAD"]);
     if (marked.code !== 0) throw localError("workspace_failed", `--workspaces own needs the workspace to be a git repository with a commit: ${tail(marked)}`);
+    for (const at of new Set(this.island?.values())) await this.git(this.paths.main, ["update-ref", islandRef(at), "HEAD"]);
   }
 
   /**
@@ -105,7 +124,7 @@ export class SeatWorkspaces {
     const dir = this.copy(seat);
     if (await this.merging(dir)) return null;
     await this.commit(dir, seat, `${seat}: before taking in main`);
-    const fetched = await this.git(dir, ["fetch", "-q", this.paths.main, MAIN_REF]);
+    const fetched = await this.git(dir, ["fetch", "-q", this.paths.main, this.ref(seat)]);
     if (fetched.code !== 0) return `What the others merged could not be fetched into your workspace. Git said:\n${tail(fetched)}`;
     const merged = await this.git(dir, ["merge", "--no-edit", "FETCH_HEAD"], seat);
     if (merged.code === 0) return null;
@@ -127,7 +146,8 @@ export class SeatWorkspaces {
     }
     await this.commit(dir, seat, `${seat}: turn ${turn}`);
     return this.locked(async () => {
-      const waited = this.options.now() - asked, main = this.paths.main;
+      const waited = this.options.now() - asked, main = this.paths.main, ref = this.ref(seat);
+      if (this.island) await this.git(main, ["reset", "-q", "--hard", ref]);
       const fetched = await this.git(main, ["fetch", "-q", dir, "HEAD"]);
       if (fetched.code !== 0) return done("refused", [], tail(fetched), waited);
       if ((await this.git(main, ["merge-base", "--is-ancestor", "FETCH_HEAD", "HEAD"])).code === 0) return done("nothing", [], "", waited);
@@ -148,7 +168,7 @@ export class SeatWorkspaces {
           return done("check_failed", files, tail(result), waited, checked);
         }
       }
-      await this.git(main, ["update-ref", MAIN_REF, "HEAD"]);
+      await this.git(main, ["update-ref", ref, "HEAD"]);
       return done("merged", files, "", waited, checked);
     });
   }
@@ -172,9 +192,48 @@ export class SeatWorkspaces {
     }
   }
 
-  /** After the run: each seat's last state kept in main's repository as refs/seats/<seat>. */
-  async finish(seats: readonly string[]): Promise<void> {
+  /**
+   * Island `from`'s main merged into island `into`'s, file by file: a file only `from` changed comes in as `from` left it; one
+   * both changed keeps `into`'s version. With the merge check, `from`'s files come in only if it passes after them. Either way
+   * `from`'s main is the merge's second parent, so no copy merges it again; then `from`'s seats are on `into`.
+   */
+  async join(into: number, from: number): Promise<IslandJoin> {
+    return this.locked(async () => {
+      const main = this.paths.main, ours = islandRef(into), theirs = islandRef(from), message = `island ${from + 1} merged into island ${into + 1}`;
+      const head = (await this.git(main, ["rev-parse", theirs])).stdout.trim();
+      const base = (await this.git(main, ["merge-base", ours, theirs])).stdout.trim();
+      const mine = new Set(lines((await this.git(main, ["diff", "--name-only", "--no-renames", base, ours])).stdout));
+      const changed = lines((await this.git(main, ["diff", "--name-status", "--no-renames", base, theirs])).stdout).map((line) => ({ gone: line.startsWith("D"), file: line.slice(line.indexOf("\t") + 1) }));
+      const taken = changed.filter(({ file }) => !mine.has(file));
+      await this.git(main, ["reset", "-q", "--hard", ours]);
+      await this.git(main, ["merge", "-q", "--no-ff", "--no-commit", "-s", "ours", theirs]);
+      const [kept, gone] = [taken.filter((f) => !f.gone).map((f) => f.file), taken.filter((f) => f.gone).map((f) => f.file)];
+      if (kept.length) await this.git(main, ["checkout", theirs, "--", ...kept]);
+      if (gone.length) await this.git(main, ["rm", "-q", "-f", "--", ...gone]);
+      await this.git(main, ["commit", "-q", "--no-verify", "-m", message]);
+      let outcome: IslandJoin["outcome"] = "merged", output = "";
+      const checked = this.options.mergeCheck ? await this.sh(`cd ${quote(main)} && ${this.options.mergeCheck}`) : null;
+      if (checked && checked.code !== 0) {
+        [outcome, output] = ["check_failed", tail(checked)];
+        await this.git(main, ["reset", "-q", "--hard", ours]);
+        await this.git(main, ["merge", "-q", "--no-ff", "-s", "ours", "-m", `${message}, none of its files: the merge check failed`, theirs]);
+      }
+      await this.git(main, ["update-ref", ours, "HEAD"]);
+      for (const [seat, at] of this.island ?? []) if (at === from) this.island!.set(seat, into);
+      return { into, from, outcome, head, taken: outcome === "merged" ? taken.map((f) => f.file) : [], both: changed.filter(({ file }) => mine.has(file)).map((f) => f.file), output };
+    });
+  }
+
+  /**
+   * After the run: islands still apart joined into the lowest (island 1, which no join ever merges away), so main is left at
+   * it; then each seat's last state kept in main's repository as refs/seats/<seat>. Returns the joins.
+   */
+  async finish(seats: readonly string[]): Promise<IslandJoin[]> {
+    const joins: IslandJoin[] = [];
+    const [into, ...rest] = [...new Set(this.island?.values())].sort((a, b) => a - b);
+    for (const from of rest) joins.push(await this.join(into!, from));
     for (const seat of seats) await this.git(this.paths.main, ["fetch", "-q", this.copy(seat), `+HEAD:refs/seats/${seat}`]);
+    return joins;
   }
 
   private locked<T>(step: () => Promise<T>): Promise<T> {
