@@ -357,6 +357,16 @@ describe("reach: forming a group from the account CLI", () => {
     }
   });
 
+  it("takes --escalate only as <model>=<weight> pairs and only on the open board, before anything is sent", async () => {
+    const bare = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--escalate", "gpt-6-astra=25"], []);
+    expect(bare.stderr.join(" ")).toContain("--escalate names items of the open board");
+    const malformed = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--escalate", "gpt-6-astra"], []);
+    expect(malformed.stderr.join(" ")).toContain("--escalate is <model>=<weight>");
+    const taken = await harness(["goal", "run", "no-such-goal-file.md", "--agent", "codex", "--until", "after: 1h", "--activity-view=own", "--task-board", "open", "--escalate", "gpt-6-astra=25"], []);
+    expect(taken.stderr.join(" ")).not.toContain("--escalate");
+    expect([bare.requests, malformed.requests]).toEqual([[], []]);
+  });
+
   it("keeps named tools from Claude Code seats and refuses the list for a run without one, before anything is sent", async () => {
     const codexOnly = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--disallow-tools", "ScheduleWakeup"], []);
     expect(codexOnly.exitCode).not.toBe(0);
