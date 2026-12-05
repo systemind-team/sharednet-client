@@ -53,6 +53,8 @@ interface EarlierSeat {
   /** What the earlier run counted for the seat, and what that run itself had left out as earlier still. */
   usage: Usage;
   baseline: Usage;
+  /** Where its home is, when it is not `<record>/agents/<name>/home` (a seat taken up from another record, `joinRecords`). */
+  home?: string;
 }
 
 /** An earlier run's record, as far as taking its seats up again needs it. */
@@ -64,6 +66,8 @@ export interface ResumeSource {
   seats: EarlierSeat[];
   /** How that run's Room worked (`roomControls`), to tell a resumed seat only what has changed. */
   controls: string;
+  /** With seats taken up from several records: each record and its Room, for what was said earlier. */
+  rooms?: Array<{ record: string; roomId: string | null }>;
 }
 
 /** A seat that is to be taken up again. */
@@ -179,7 +183,7 @@ export async function planResume(source: ResumeSource, agents: readonly AgentSpe
     if (!earlier) { plan.fresh.set(agent.name, "new_seat"); continue; }
     if (earlier.driver !== agent.driver) { plan.fresh.set(agent.name, "other_harness"); continue; }
     if (earlier.sessionId === null) { plan.fresh.set(agent.name, "no_session"); continue; }
-    const home = join(source.record, "agents", agent.name, "home");
+    const home = earlier.home ?? join(source.record, "agents", agent.name, "home");
     // A real directory: a link would be copied as a link, and the seat would have no home.
     if (!(await lstat(home).then((entry) => entry.isDirectory(), () => false))) { plan.fresh.set(agent.name, "no_home"); continue; }
     const file = await sessionFile(home, agent.driver, earlier.sessionId);
@@ -189,6 +193,29 @@ export async function planResume(source: ResumeSource, agents: readonly AgentSpe
     plan.seats.set(agent.name, { sessionId: earlier.sessionId, home, baseline: agent.driver === "codex" ? total ?? addUsage(earlier.usage, earlier.baseline) : { ...ZERO } });
   }
   return plan;
+}
+
+/**
+ * `--resume-from <record>:<seat>,<seat>…`, once per record: the seats listed, record after record, are taken up by this run's
+ * seats in order, each under its new name and with its own home. A team made of half of one earlier team and half of another
+ * (two teams' work merged, and some of each team's agents carrying on with it) is one run. The Room is new; what was said in
+ * each earlier Room is kept for the seats to search, and the Room's rules are stated again unless every record's are this run's.
+ */
+export function joinRecords(parts: ReadonlyArray<{ source: ResumeSource; seats: readonly string[] }>, agents: readonly AgentSpec[]): ResumeSource {
+  const listed = parts.flatMap(({ source, seats }) => seats.map((name) => {
+    const seat = source.seats.find((earlier) => earlier.name === name);
+    if (!seat) throw localError("invalid_arguments", `--resume-from ${source.record}: that record has no seat ${name}.`);
+    return { ...seat, home: seat.home ?? join(source.record, "agents", name, "home") };
+  }));
+  if (listed.length > agents.length) throw localError("invalid_arguments", `--resume-from lists ${listed.length} seats to take up; this run has ${agents.length}.`);
+  const controls = new Set(parts.map(({ source }) => source.controls));
+  return {
+    record: parts[0]!.source.record,
+    roomId: null,
+    seats: listed.map((seat, index) => ({ ...seat, name: agents[index]!.name })),
+    controls: controls.size === 1 ? [...controls][0]! : "",
+    rooms: parts.map(({ source }) => ({ record: source.record, roomId: source.roomId })),
+  };
 }
 
 /**
@@ -265,6 +292,8 @@ export function resumePrompt(input: {
   rules: readonly string[] | null;
   /** In the same Room: the seat took up the member it was there, so it speaks from the same seat. */
   sameSeat?: boolean;
+  /** Where the workspace starts (`--start-from`), when it is not where the seat left it. */
+  start?: string | null;
 }): string {
   const others = input.seats.filter((name) => name !== input.seat);
   const same = others.filter((name) => input.resumed.has(name));
@@ -283,6 +312,7 @@ export function resumePrompt(input: {
     "<goal>",
     input.goal.trim(),
     "</goal>",
+    ...(input.start ? ["", input.start] : []),
     "",
     "What is different now:",
     input.earlierRoomId === input.roomId

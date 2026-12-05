@@ -1136,7 +1136,8 @@ export async function runGoal(
     // The earlier Room has ended and these seats hold new seats in a new one: what was said there is kept as a file to search.
     const file = earlierRoomFile(input.resume.source.roomId);
     try {
-      const said = earlierRoomMarkdown(input.resume.source.roomId, await readFile(join(input.resume.source.record, "room.ndjson"), "utf8"));
+      const rooms = input.resume.source.rooms ?? [{ record: input.resume.source.record, roomId: input.resume.source.roomId }];
+      const said = (await Promise.all(rooms.map(async (room) => earlierRoomMarkdown(room.roomId, await readFile(join(room.record, "room.ndjson"), "utf8"))))).join("\n");
       await mkdir(join(plan.workspace, dirname(file)), { recursive: true });
       await writeFile(join(plan.workspace, file), said);
       // The Agents' user is the image's, not this machine's: readable whatever this process's umask is.
@@ -1674,6 +1675,7 @@ export async function runGoal(
             goal: input.goal, goalSequence: input.goalSequence, until: input.until, today: dependencies.now().toISOString().slice(0, 10),
             rules: controls === input.resume.source.controls ? null : roomRules({ seat, seats: records, mentionGate: input.mentionGate, taskGate: input.taskGate, messageRouting, turnPolicy, modules, ...selfLoop }),
             ...sameSeat,
+            start: started,
           });
           seat.session_id = taken.sessionId;
           resumeRecord.seats[seat.name] = { resumed: true, session_id: taken.sessionId, baseline: taken.baseline, prompt_sha256: sha256(again) };
