@@ -128,6 +128,17 @@ describe("goal run --claims standing", () => {
     expect(board.stands("codex-1")).toBe(false);
   });
 
+  it("tells who claimed, and takes back the claims the runner drops (islands joining)", () => {
+    const board = new ClaimBoard([{ name: "codex-1", member_id: "A" }, { name: "codex-2", member_id: "B" }]);
+    const heard: string[] = [];
+    board.claimed = (name) => heard.push(name);
+    board.see(from("A", "DONE"), DONE);
+    board.see(from("B", "DONE"), DONE);
+    const version = board.version;
+    board.drop(["codex-1", "codex-3"]);
+    expect([heard, board.stands("codex-1"), board.stands("codex-2"), board.allStand(), board.version]).toEqual([["codex-1", "codex-2"], false, true, false, version + 1]);
+  });
+
   it("does not wait for a seat that never joined, as claimsByAll does not", () => {
     const board = new ClaimBoard([{ name: "codex-1", member_id: "A" }, { name: "codex-2", member_id: null }]);
     board.see(from("A", "DONE"), DONE);

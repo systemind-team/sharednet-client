@@ -1543,7 +1543,7 @@ describe("module slots in a run", () => {
       if (command[0] === "sharednet" && command[1] === "task") return { stdout: JSON.stringify({ tasks: [{ key: "wav", title: "WAV core", owner: "i_ClaudeTwo02", owner_name: "claude-code-2", status: "claimed", claim_sequence: 2 }] }) };
       if (command[0] === "sharednet" && command[1] === "wait") {
         const n = (waits[mine ? "1" : "2"] = (waits[mine ? "1" : "2"] ?? 0) + 1);
-        if (mine && n === 1) return { stdout: JSON.stringify({ wake_id: "wk_one", fired: ["message"], from: 1, through: 2, events: [], messages: [from2(2, "chatter in island two")] }) };
+        if (mine && n === 1) return { stdout: JSON.stringify({ wake_id: "wk_one", fired: ["message"], from: 1, through: 2, events: [], messages: [from2(2, "@all chatter in island two")] }) };
         if (mine && n === 2) return { stdout: JSON.stringify({ wake_id: "wk_two", fired: ["message"], from: 2, through: 3, events: [], messages: [from2(3, "@claude-code-1 S: wav done | B: 1a2b | A: matches | R: fetch it and run the difftest")] }) };
         return { stdout: JSON.stringify({ wake_id: null, fired: ["closed"], from: 3, through: 3, events: [{ kind: "closed" }], messages: [] }) };
       }
@@ -1576,7 +1576,7 @@ describe("module slots in a run", () => {
       },
       { docker, now: () => new Date((tick += 1_000)), sleep: async () => undefined },
     );
-    // The line from the other island that names nobody woke nobody; the handoff that names the seat crossed.
+    // The other island's @all did not reach the seat (mentions-only alone would have handed it over); the handoff that names it crossed.
     const routing = (await readFile(join(out, "routing.ndjson"), "utf8")).trim().split("\n").map(line => JSON.parse(line));
     expect(routing.find(r => r.seat === "claude-code-1" && r.wake_id === "wk_one")).toMatchObject({ delivered: [], skipped: [2] });
     const turns = calls.filter(call => call.args.includes(seat1) && call.args.includes("claude"));

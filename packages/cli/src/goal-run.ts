@@ -8,7 +8,7 @@ import { BOARD_VIEW_EVERY_MS, BOARD_VIEW_HELP, BoardView, OWN_VIEW_HELP, OwnView
 import { ACTIVITY_HELP, TASK_BOARD_HELP, TASK_JUDGE_HELP, keepsBoard, renderActivity } from "./modules/state.ts";
 import { ClaimBoard, QUIET_MS, restingNote, standingRule, type Claims } from "./modules/standing.ts";
 import { seatLabel } from "./modules/team.ts";
-import { reachable, topologyHelp } from "./modules/topology.ts";
+import { Islands, dealIslands, islandsJoined, reachable, topologyHelp } from "./modules/topology.ts";
 import { SeatWorkspaces, turnTempDir, workspacesRule, type Merge } from "./modules/workspaces.ts";
 import { TASK_HELP, MENTION_HELP, TASK_PROFILE, TASK_HOOK, TASK_HOOK_SETTINGS } from "./task-guard.ts";
 import { execFile, spawn } from "node:child_process";
@@ -629,7 +629,7 @@ export function openingPrompt(input: { seat: AgentSpec; seats: Array<AgentSpec &
  * turns, the gates and the modules. A seat taken up again from an earlier run is told these only
  * when they are not that run's (`--resume-from`).
  */
-export function roomRules(input: { seat: AgentSpec; seats: readonly AgentSpec[]; mentionGate?: boolean; taskGate?: boolean; messageRouting?: MessageRouting; turnPolicy?: TurnPolicy; modules?: HarnessModules; loop?: SeatLoop; restMs?: number }): string[] {
+export function roomRules(input: { seat: AgentSpec; seats: readonly AgentSpec[]; claims?: Claims; mentionGate?: boolean; taskGate?: boolean; messageRouting?: MessageRouting; turnPolicy?: TurnPolicy; modules?: HarnessModules; loop?: SeatLoop; restMs?: number }): string[] {
   const modules = input.modules ?? DEFAULT_MODULES;
   const single = input.seats.length === 1;
   const self = input.loop === "self";
@@ -662,17 +662,17 @@ export function roomRules(input: { seat: AgentSpec; seats: readonly AgentSpec[];
           : "Agree in the Room who does what, do your part, and end your turn when there is nothing more to do now.",
     ...(input.mentionGate ? [MENTION_HELP] : []),
     ...(input.taskGate ? [TASK_HELP] : []),
-    ...moduleHelp(input.seat.name, input.seats.map((seat) => seat.name), modules),
+    ...moduleHelp(input.seat.name, input.seats, modules, input.claims === "standing"),
   ];
 }
 
 /** What the module slots add to a seat's first prompt; nothing when every slot is at its default. */
-export function moduleHelp(seat: string, names: readonly string[], modules: HarnessModules): string[] {
+export function moduleHelp(seat: string, seats: ReadonlyArray<{ name: string; model?: string | null }>, modules: HarnessModules, standing = false): string[] {
   return [
     ...(modules.taskJudge !== "off" ? [TASK_JUDGE_HELP] : []),
     ...(modules.activityView === true ? [ACTIVITY_HELP] : modules.activityView === "runner" ? [RUNNER_VIEW_HELP] : modules.activityView === "board" ? [BOARD_VIEW_HELP] : modules.activityView === "own" ? [OWN_VIEW_HELP] : []),
     ...(modules.taskBoard === "open" ? [TASK_BOARD_HELP] : []),
-    ...topologyHelp(seat, names, modules.topology),
+    ...topologyHelp(seat, seats, modules.topology, { ownMain: modules.workspaces?.kind === "own", standing }),
     ...(modules.messageSchema === "sbar" ? [SBAR_HELP] : []),
     ...(modules.probe ? [PROBE_HELP] : []),
     ...(modules.workspaces ? [workspacesRule(modules.workspaces)].filter((rule): rule is string => rule !== null) : []),
@@ -1299,8 +1299,10 @@ export async function runGoal(
 
   // --workspaces own: git runs in the checks' container, as the seats' user, on main (/workspace) and every copy (/seats).
   const ownWorkspaces = modules.workspaces?.kind === "own" ? modules.workspaces : null;
+  // --topology islands: who is on which island now; with own workspaces each island has its own main.
+  const islands = modules.topology.kind === "islands" ? new Islands(records, modules.topology.count) : null;
   const seatWorkspaces = ownWorkspaces
-    ? new SeatWorkspaces((script) => exec(null, ["sh", "-c", script]), { main: CONTAINER_WORKSPACE, seats: SEATS_DIR }, { mergeCheck: ownWorkspaces.mergeCheck, now: () => dependencies.now().getTime() })
+    ? new SeatWorkspaces((script) => exec(null, ["sh", "-c", script]), { main: CONTAINER_WORKSPACE, seats: SEATS_DIR }, { mergeCheck: ownWorkspaces.mergeCheck, now: () => dependencies.now().getTime(), ...(modules.topology.kind === "islands" ? { islands: dealIslands(records, modules.topology.count) } : {}) })
     : null;
   /** Seats whose last turn the end of the run cut short: what it left is kept, not merged. */
   const cutShort = new Set<string>();
@@ -1310,13 +1312,19 @@ export async function runGoal(
   const merged = async (seat: SeatRecord, merge: Merge, tell: boolean) => {
     await appendFile(join(input.out, "merges.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), ...merge })}\n`);
     const told = tell ? SeatWorkspaces.told(merge, ownWorkspaces?.mergeCheck ?? null) : null;
-    if (!told) return;
+    if (told) await say(told, `${seat.name}'s unmerged turn`);
+  };
+  /** A runner line in the Room; one that cannot be said is logged. */
+  const say = async (content: string, what: string) => {
     try {
-      await client.request("POST", `/rooms/${encodeURIComponent(input.roomId)}/owner-messages`, apiKey, { content: told, as: "runner" });
+      await client.request("POST", `/rooms/${encodeURIComponent(input.roomId)}/owner-messages`, apiKey, { content, as: "runner" });
     } catch (error) {
-      log(`goal: ${seat.name}'s unmerged turn was not said in the Room (${error instanceof CliError ? error.code : "error"})\n`);
+      log(`goal: ${what} was not said in the Room (${error instanceof CliError ? error.code : "error"})\n`);
     }
   };
+  /** Two islands made one, in the record; with own workspaces, after their mains are merged. */
+  const joined = (names: readonly string[] | null, made: { into: number; from: number }) =>
+    appendFile(join(input.out, "islands.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), ...made, into: made.into + 1, from: made.from + 1, ...(names ? { seats: names } : {}) })}\n`);
 
   /** The checks' container, then each Agent's container and seat; a start that fails closes the Room it opened. */
   const setUp = async () => {
@@ -1598,6 +1606,21 @@ export async function runGoal(
 
     // --claims standing: whose claim stands (kept by the watcher), when the last turn ended, and wakes not taken per seat.
     const board = input.claims ? new ClaimBoard(records) : null;
+    // --topology islands: once every counted seat of two islands stands, they are one island; their claims are taken back
+    // at once (so the Room cannot end on them), and the runner names them once their mains are merged.
+    let joining: Promise<unknown> = Promise.resolve();
+    if (board && islands) board.claimed = () => {
+      const pair = islands.ready((name) => board.stands(name), (name) => records.some((seat) => seat.name === name && seat.member_id));
+      if (!pair) return;
+      const [into, from] = pair, names = [...islands.members(into), ...islands.members(from)];
+      islands.join(into, from);
+      board.drop(names);
+      joining = joining.then(async () => {
+        const merge = seatWorkspaces ? await seatWorkspaces.join(into, from) : null;
+        await joined(names, merge ?? { into, from });
+        await say(islandsJoined(names, into, from, merge, ownWorkspaces?.mergeCheck ?? null), `the join of islands ${into + 1} and ${from + 1}`);
+      }).catch((error: unknown) => log(`goal: islands ${into + 1} and ${from + 1} were not joined (${error instanceof Error ? error.message : "error"})\n`));
+    };
     let idleSince = 0;
     const heldWakes: Record<string, number> = {};
 
@@ -1656,7 +1679,7 @@ export async function runGoal(
           const again = resumePrompt({
             seat: seat.name, seats: names, resumed: new Set(resume.seats.keys()), roomId: input.roomId, ...earlier,
             goal: input.goal, goalSequence: input.goalSequence, until: input.until, today: dependencies.now().toISOString().slice(0, 10),
-            rules: controls === input.resume.source.controls ? null : roomRules({ seat, seats: records, mentionGate: input.mentionGate, taskGate: input.taskGate, messageRouting, turnPolicy, modules, ...selfLoop }),
+            rules: controls === input.resume.source.controls ? null : roomRules({ seat, seats: records, mentionGate: input.mentionGate, taskGate: input.taskGate, messageRouting, turnPolicy, modules, ...selfLoop, ...(board ? { claims: input.claims } : {}) }),
             ...sameSeat,
           });
           seat.session_id = taken.sessionId;
@@ -1731,7 +1754,7 @@ export async function runGoal(
         let heldSaid = 0;
         // Said since the last turn, within the seat's reach (`--topology`) and not handed to it: the board counts them by item.
         const passed: WakeShape["messages"] = [];
-        const unreached = (raw: WakeShape, handed: WakeShape) => reachable(raw, seat, records, modules.topology).messages.filter((message) => !handed.messages.includes(message) && !isTaskMessage(message.content));
+        const unreached = (raw: WakeShape, handed: WakeShape) => reachable(raw, seat, records, islands).messages.filter((message) => !handed.messages.includes(message) && !isTaskMessage(message.content));
         while (!ended) {
           const rest = restUntil === null || rests(seat.name) ? [] : ["--on", `after ${Math.max(1, Math.ceil((restUntil - dependencies.now().getTime()) / 1000))}s`];
           const waited = await exec(seat, ["sharednet", "wait", "--on", "message", "--on", "closed", ...rest, "--settle", "2s", "--ack", "manual", "--json"]);
@@ -1744,7 +1767,7 @@ export async function runGoal(
             continue;
           }
           if (raw.fired.includes("closed")) return;
-          wake = reachable(routeWake(raw, seat, records, messageRouting, boardView ? (message) => (messageRouting === "view" ? boardView.touches(seat.name, message) : boardView.concerns(seat.name, message)) : undefined), seat, records, modules.topology);
+          wake = reachable(routeWake(raw, seat, records, messageRouting, boardView ? (message) => (messageRouting === "view" ? boardView.touches(seat.name, message) : boardView.concerns(seat.name, message)) : undefined), seat, records, islands);
           if (boardActsAreState) wake = withoutTaskActs(wake);
           if (rests(seat.name)) {
             const named = wake.messages.filter((message) => mentions(message.content, { memberId: seat.member_id ?? "", name: seat.name }));
@@ -1842,11 +1865,12 @@ export async function runGoal(
     await Promise.all(seats);
     await probing;
     await tabling;
+    await joining;
     if (seatWorkspaces) {
       // A last turn that ended by itself is merged like any other; one the end cut short is half done, and is only kept.
-      // Then each seat's last state is kept as refs/seats/<seat>.
+      // Then islands still apart are joined, and each seat's last state is kept as refs/seats/<seat>.
       for (const seat of records) await merged(seat, cutShort.has(seat.name) ? await seatWorkspaces.keep(seat.name, seat.turns) : await seatWorkspaces.give(seat.name, seat.turns), false);
-      await seatWorkspaces.finish(records.map((seat) => seat.name));
+      for (const merge of await seatWorkspaces.finish(records.map((seat) => seat.name))) await joined(null, merge);
       layersKept = true;
       await docker(["stop", "--time", "5", checks]);
     }
