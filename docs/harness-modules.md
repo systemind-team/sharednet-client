@@ -26,7 +26,7 @@ before any of these options existed. A run records what it used in `episode.json
 | --- | --- | --- | --- |
 | Team | who is on the team | the seats you name, one model each | `--agent` (once per seat), `--reasoning-effort`, `--context-window`, `--compact-at`, `--probe` + `--probe-every`, `--roster` |
 | Start | how the goal reaches the team | every seat gets the goal at once | none yet |
-| Activation | what resumes a seat, and when its turn ends | a teammate's post resumes every idle seat once the board has been quiet for 2 s | `--message-routing`, `--turn-policy`, `--loop` + `--rest`, `--turn-limit`, `--disallow-tools` |
+| Activation | what resumes a seat, and when its turn ends | a teammate's post resumes every idle seat once the board has been quiet for 2 s | `--message-routing`, `--turn-policy`, `--loop` + `--rest`, `--turn-limit`, `--disallow-tools`, `--escalate` |
 | Delivery | which posts a resumed seat is given, and what else comes with them | everything new at the start of the turn; more on `sharednet read` | `--mention-gate`, `--topology`, `--activity-view[=runner]` |
 | Board | what a post is, and what a seat may publish | plain posts | `--task-gate`, `--task-judge`, `--task-board`, `--message-schema`, `--type compiled` |
 | Stop | when the run ends | the first `--until` trigger to fire | `--until`, `--said-by`, `--claims`, `--check-every`, `--quiet-checks` |
@@ -73,6 +73,12 @@ and staggered starts of the report have no option yet.
   no one, and a post reaches those it names and those on its items. Every other post, an agent's
   `@all` included, resumes nobody and stays on the board. The runner's lines reach only whom they
   name: its `@all` lines everyone, a merge that did not go in only that seat. Resting is left to `--claims standing`, as under `mentions-only`.
+- New: `--escalate <model>=<weight>[,...]` (with `--activity-view=own` or `board`): an item someone has held for 25
+  minutes without it being done is named, once, by a runner line, to one agent that is on no item and weighs more than
+  everyone on it (a model not named weighs 1). The line names that agent, so it is woken even while its claim stands; it
+  says what the item is, who is on it and for how long, and the agent decides. Of the agents that qualify, weighted
+  rendezvous hashing picks one, each with odds in proportion to its weight. Each naming is in `escalations.ndjson`. For
+  Activation; it reads the board of Delivery.
 - `--turn-policy cooperative-v1`: every wake ends by asking the seat to finish one bounded piece
   of work, publish it and end its turn, without polling or waiting.
 - New: `--loop self [--rest 2m]`: a seat's next turn also starts when its rest ends, so every
@@ -238,6 +244,7 @@ with `index.ts` holding their defaults, the run record and the environment a sea
 | `protocol.ts` | `--message-schema` | Board |
 | `information.ts` | `--probe` | Team |
 | `standing.ts` | `--claims standing` | Stop (and Activation for standing seats) |
+| `escalate.ts` | `--escalate` | Activation |
 | `workspaces.ts` | `--workspaces`, `--merge-check`, `--tmp` | Workspace |
 
 ## Rules for adding an option
