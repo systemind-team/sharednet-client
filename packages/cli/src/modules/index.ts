@@ -11,12 +11,14 @@
  *   protocol     --message-schema                                free             protocol.ts
  *   information  --probe, --probe-every                          none             information.ts
  *   workspace    --workspaces, --merge-check, --tmp              shared, container workspaces.ts
+ *   start        --start-from, --start-check                     plain workspace  start-from.ts
  *
  * See docs/harness-modules.md for what each slot is for and what an experiment changes in it.
  */
 import type { Probe } from "./information.ts";
 import type { MessageSchema } from "./protocol.ts";
 import type { ActivityView, TaskBoard, TaskJudge } from "./state.ts";
+import type { StartFrom } from "./start-from.ts";
 import type { Roster } from "./team.ts";
 import type { Topology } from "./topology.ts";
 import type { TempFiles, Workspaces } from "./workspaces.ts";
@@ -35,6 +37,8 @@ export interface HarnessModules {
   workspaces?: Workspaces;
   /** Left out: the container's own /tmp. */
   tmp?: TempFiles;
+  /** Left out: the plain workspace. */
+  startFrom?: StartFrom | null;
 }
 
 export const DEFAULT_MODULES: HarnessModules = Object.freeze({
@@ -47,7 +51,7 @@ export const DEFAULT_MODULES: HarnessModules = Object.freeze({
 
 export function isDefaultModules(modules: HarnessModules): boolean {
   return modules.taskJudge === "off" && !modules.activityView && modules.topology.kind === "all" && modules.messageSchema === "free" && modules.probe === null
-    && (modules.roster ?? "names") === "names" && (modules.taskBoard ?? "off") === "off" && (modules.workspaces?.kind ?? "shared") === "shared" && (modules.tmp ?? "container") === "container";
+    && (modules.roster ?? "names") === "names" && (modules.taskBoard ?? "off") === "off" && (modules.workspaces?.kind ?? "shared") === "shared" && (modules.tmp ?? "container") === "container" && !modules.startFrom;
 }
 
 /** What a run record says about its modules. */
@@ -61,6 +65,7 @@ export function describeModules(modules: HarnessModules): Record<string, unknown
     information: modules.probe ? { probe: modules.probe.command, every_ms: modules.probe.everyMs } : null,
     ...(modules.workspaces?.kind === "own" ? { workspace: { kind: "own", merge_check: modules.workspaces.mergeCheck } } : {}),
     ...((modules.tmp ?? "container") === "container" ? {} : { tmp: modules.tmp }),
+    ...(modules.startFrom ? { start: { from: modules.startFrom.results.map((result) => result.name), check: modules.startFrom.check } } : {}),
   };
 }
 

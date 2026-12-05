@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { mkdir, open, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve as resolvePathFrom } from "node:path";
@@ -23,6 +23,7 @@ import { parseTempFiles, parseWorkspaces } from "./modules/workspaces.ts";
 import { parseRoster } from "./modules/team.ts";
 import { parseClaims } from "./modules/standing.ts";
 import { parseTopology } from "./modules/topology.ts";
+import { parseStartFrom } from "./modules/start-from.ts";
 import { refreshIfNeeded, registerInstance, resolveApiKey, selectSession } from "./session.ts";
 import { deleteSession, getStoragePaths, type StoragePaths, type StoredSession } from "./storage.ts";
 import type { ProcessProbe } from "./process-identity.ts";
@@ -166,6 +167,8 @@ const optionValueNames = new Set([
   "workspaces",
   "merge-check",
   "tmp",
+  "start-from",
+  "start-check",
   "disallow-tools",
   "resume-from",
   "earlier-rooms",
@@ -658,7 +661,7 @@ export async function sayNextGoal(client: ApiClient, apiKey: string, runnerToken
 }
 
 async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments, dependencies: ResolvedDependencies): Promise<unknown> {
-  assertOnlyOptions(parsed, ["agent", "until", "workspace", "out", "name", "image", "agent-user", "isolate", "model-api", "check-every", "quiet-checks", "web-search", "turn-limit", "turn-policy", "loop", "rest", "said-by", "claims", "type", "mention-gate", "task-gate", "message-routing", "harness-mode", "reasoning-effort", "context-window", "compact-at", "task-judge", "task-board", "roster", "activity-view", "topology", "message-schema", "probe", "probe-every", "workspaces", "merge-check", "disallow-tools", "resume-from", "earlier-rooms", "room"]);
+  assertOnlyOptions(parsed, ["agent", "until", "workspace", "out", "name", "image", "agent-user", "isolate", "model-api", "check-every", "quiet-checks", "web-search", "turn-limit", "turn-policy", "loop", "rest", "said-by", "claims", "type", "mention-gate", "task-gate", "message-routing", "harness-mode", "reasoning-effort", "context-window", "compact-at", "task-judge", "task-board", "roster", "activity-view", "topology", "message-schema", "probe", "probe-every", "workspaces", "merge-check", "start-from", "start-check", "disallow-tools", "resume-from", "earlier-rooms", "room"]);
   const requestedType = roomType(parsed);
   const namedMode = option(parsed, "harness-mode");
   const turnPolicy = option(parsed, "turn-policy") ?? "legacy";
@@ -710,6 +713,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
     probe: parseProbe(option(parsed, "probe"), parsed.options.has("probe-every") ? parseDuration(option(parsed, "probe-every"), "--probe-every") : undefined),
     workspaces: parseWorkspaces(option(parsed, "workspaces"), option(parsed, "merge-check")),
     tmp: parseTempFiles(option(parsed, "tmp")),
+    startFrom: parseStartFrom(option(parsed, "start-from"), option(parsed, "start-check"), (path) => readFileSync(path, "utf8")),
   };
   if (!isDefaultModules(modules) && namedMode !== undefined) {
     throw localError("invalid_arguments", "--harness-mode fixes a frozen treatment; the module options are not part of one yet.");
@@ -719,12 +723,13 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   }
   // The board view keeps the open board; board routing routes by it.
   if (keepsBoard(modules.activityView) && modules.taskBoard !== "open") throw localError("invalid_arguments", `--activity-view=${modules.activityView} keeps the open board: add --task-board open.`);
+  if (modules.startFrom && (modules.workspaces?.kind === "own" || parsed.options.has("resume-from"))) throw localError("invalid_arguments", "--start-from starts a fresh shared workspace: it does not go with --workspaces own or --resume-from.");
   if (messageRouting === "board" && !keepsBoard(modules.activityView)) throw localError("invalid_arguments", "--message-routing board routes by the board: add --activity-view=board.");
   if (messageRouting === "view" && !keepsBoard(modules.activityView)) throw localError("invalid_arguments", "--message-routing view routes by what each seat is doing: add --activity-view=own.");
   if (parsed.positionals.length !== 1) {
     throw localError(
       "invalid_arguments",
-      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model] [--agent claude-code[:model]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing]] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board|view] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board|own]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--workspaces shared|own [--merge-check <command>]] [--tmp container|turn] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
+      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model] [--agent claude-code[:model]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing]] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board|view] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board|own]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--workspaces shared|own [--merge-check <command>]] [--tmp container|turn] [--start-from <name>=<patch>,... [--start-check <command>]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
     );
   }
   const agents = parseAgents(parsed.repeated.get("agent") ?? []);
