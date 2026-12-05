@@ -76,7 +76,7 @@ and staggered starts of the report have no option yet.
 - New: `--escalate <model>=<weight>[,...]` (with `--activity-view=own` or `board`): an item someone has held for 25
   minutes without it being done is named, once, by a runner line, to one agent that is on no item and weighs more than
   everyone on it (a model not named weighs 1). The line names that agent, so it is woken even while its claim stands; it
-  says what the item is, who is on it and for how long, and the agent decides. Of the agents that qualify, weighted
+  says what the item is, who is on it (with models) and for how long, never the weight; the agent decides. Of the agents that qualify, weighted
   rendezvous hashing picks one, each with odds in proportion to its weight. Each naming is in `escalations.ndjson`. For
   Activation; it reads the board of Delivery.
 - `--turn-policy cooperative-v1`: every wake ends by asking the seat to finish one bounded piece

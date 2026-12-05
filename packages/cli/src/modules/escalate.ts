@@ -1,8 +1,8 @@
 /**
  * Module slot: activation. `--escalate <model>=<weight>[,...]` (with the open board, `--activity-view=own|board`): an item
  * that has been held for OVERDUE_MS without being done is named, once, to one agent that is on no item and outweighs
- * everyone on it. The runner's line names that agent, so it is woken even while its DONE stands, and says what the item is,
- * who is on it and for how long; the agent decides. Nothing is assigned or refused, and the item stays its holder's.
+ * everyone on it. The runner's line names that agent, so it is woken even while its DONE stands, and says only what the item
+ * is, who is on it (with their models) and for how long; the agent decides. The weight is never said. Nothing is assigned or refused, and the item stays its holder's.
  *
  * A seat weighs what its model is given (1 for a model not named). Of the agents that qualify, weighted rendezvous hashing
  * picks one, each with odds in proportion to its weight: every runner picks the same agent, without a lock or a lead.
@@ -51,5 +51,5 @@ export function overdue(board: BoardState, weight: (seat: string) => number, nam
 /** The runner's line that names an overdue item to the agent picked for it. */
 export function overdueLine(item: BoardItem, to: string, label: (seat: string) => string, now: number): string {
   const on = [item.holder, ...item.helpers].filter((name): name is string => name !== null).map(label).join(", ");
-  return `@${to} T${item.id} ${JSON.stringify(item.title)} has been held for ${minutes(now - item.since)} by ${on} and is not done. You are on no item and weigh more than everyone on it: \`sharednet task claim ${item.id}\` puts you on it with them.`;
+  return `@${to} T${item.id} ${JSON.stringify(item.title)} has been held for ${minutes(now - item.since)} by ${on} and is not done; you are on no item. \`sharednet task claim ${item.id}\` puts you on it with them.`;
 }
