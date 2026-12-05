@@ -343,15 +343,19 @@ export class OwnView extends BoardView {
  * names only, so every view gives the same one, and it changes only when that name leaves `names`. FNV-1a, then murmur3's
  * finalizer so that names differing in one digit spread evenly.
  */
-export function rendezvous(id: number, names: readonly string[]): string | null {
+export function rendezvous(id: number | string, names: readonly string[]): string | null {
   let best: string | null = null, top = -1;
   for (const name of names) {
-    let hash = 0x811c9dc5;
-    for (const char of `${id}:${name}`) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193);
-    hash = Math.imul(hash ^ (hash >>> 16), 0x85ebca6b);
-    hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35);
-    const weight = (hash ^ (hash >>> 16)) >>> 0;
+    const weight = hashOf(`${id}:${name}`);
     if (weight > top) [best, top] = [name, weight];
   }
   return best;
+}
+
+export function hashOf(text: string): number {
+  let hash = 0x811c9dc5;
+  for (const char of text) hash = Math.imul(hash ^ char.charCodeAt(0), 0x01000193);
+  hash = Math.imul(hash ^ (hash >>> 16), 0x85ebca6b);
+  hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35);
+  return (hash ^ (hash >>> 16)) >>> 0;
 }

@@ -48,18 +48,23 @@ function titleKey(title: string): string {
   if (!key) throw localError("invalid_task_title", "A task needs a nonempty title.");
   return key;
 }
-/** A task act's op, title and (for a note) text, or null for a line that is none: ordinary text, a malformed marker. */
-export function readTaskAct(content: string): { op: string; title: string; text?: unknown } | null {
+/** A task act's op, title and (for a note) text, with whatever else it carries (a check's record), or null for a line that is none. */
+export function readTaskAct(content: string): { op: string; title: string; text?: unknown; [field: string]: unknown } | null {
   if (!content.startsWith(MARKER)) return null;
   try {
     const act = JSON.parse(content.slice(MARKER.length)) as { op?: unknown; title?: unknown; text?: unknown };
-    return typeof act.op === "string" && typeof act.title === "string" && taskKey(act.title) ? { op: act.op, title: act.title, text: act.text } : null;
+    return typeof act.op === "string" && typeof act.title === "string" && taskKey(act.title) ? { ...act, op: act.op, title: act.title } : null;
   } catch {
     return null;
   }
 }
 export function isTaskMessage(content: string): boolean {
   return content.startsWith(MARKER);
+}
+/** `sharednet check` (`--view names`): what a seat ran on a name and what it printed, as an act every board client can pass over. */
+export function checkMessage(name: string, record: { command: string; exit_code: number; tail: string; snapshot: string | null; turn: number | null }): string {
+  titleKey(name);
+  return MARKER + JSON.stringify({ op: "check", title: name.trim(), ...record });
 }
 export function taskMessage(op: TaskAct, title: string, text?: string): string {
   titleKey(title);

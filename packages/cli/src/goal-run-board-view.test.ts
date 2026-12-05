@@ -596,3 +596,94 @@ describe("the own view (--activity-view=own)", () => {
     expect(OWN_VIEW_HELP).toContain("it is never refused");
   });
 });
+
+describe("goal run with the names view (--view names)", () => {
+  it("lists the tree, hands a seat only the records on its names with one line more, offers names by name, and writes the board", async () => {
+    const { checkMessage } = await import("./board-controls.ts");
+    const { LIST_TREE, NAMES_HELP } = await import("./modules/names-view.ts");
+    const out = await temporary();
+    const workspace = await temporary();
+    const seats = parseAgents(["codex:gpt-a", "codex:gpt-b"]);
+    const lines: RoomLine[] = [];
+    const add = (name: string, content: string) => { const line: RoomLine = { sequence: lines.length + 2, content, sender: { member_id: member(name), name }, sender_instance_id: member(name), created_at: AT }; lines.push(line); return line; };
+    let seen = 1;
+    const seenThrough = async (n: number) => { while (seen < n) await new Promise((resolve) => setTimeout(resolve, 1)); };
+    const parked: Array<() => void> = [];
+    const count = new Map<string, number>();
+    const next = (key: string) => { const n = (count.get(key) ?? 0) + 1; count.set(key, n); return n; };
+    const calls: Array<{ args: readonly string[]; input?: string }> = [];
+    const said: string[] = [];
+    const docker: DockerRunner = async (args, options = {}) => {
+      calls.push({ args, ...(options.input === undefined ? {} : { input: options.input }) });
+      const name = seats.find((seat) => args.includes(containerName(ROOM, seat.name)))?.name ?? null;
+      const at = args.findIndex((arg) => arg.startsWith(containerName(ROOM)));
+      const exec = args[0] === "exec" && at !== -1 ? args.slice(at + 1) : [];
+      if (args[0] === "stop") for (const go of parked.splice(0)) go();
+      if (exec.join(" ") === `sh -c ${LIST_TREE}`) return { code: 0, stdout: "src/parser.ts\nsrc/lexer.ts\ndocs/readme.md\n", stderr: "" };
+      if (exec[0] === "sharednet" && exec[1] === "join") return { code: 0, stdout: JSON.stringify({ member_id: member(name!) }), stderr: "" };
+      if (exec.includes("codex")) {
+        const turn = next(`turn ${name}`);
+        options.onLine?.(JSON.stringify({ type: "thread.started", thread_id: `thread-${name}` }));
+        if (name === "codex-2" && turn === 1) add("codex-2", taskMessage("claim", "src"));
+        if (name === "codex-1" && turn === 1) {
+          await seenThrough(2);
+          options.onLine?.(write("/workspace/src/parser.ts"));
+          add("codex-1", checkMessage("src/parser.ts", { command: "go test ./src/...", exit_code: 1, tail: "FAIL parser", snapshot: null, turn: 1 }));
+          add("codex-1", "docs/readme.md has a typo");
+          add("codex-1", "DONE: parser");
+          await seenThrough(lines.length + 1);
+        }
+        if (name === "codex-2" && turn === 2) add("codex-2", "DONE: src");
+        options.onLine?.(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 10 } }));
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      if (exec[0] === "sharednet" && exec[1] === "wait") {
+        if (name === "codex-2" && next(`wait ${name}`) === 1) {
+          await seenThrough(5);
+          return { code: 0, stdout: JSON.stringify({ wake_id: "wk_c2", fired: ["message"], from: 2, through: 5, events: [], messages: lines.slice(1, 4) }), stderr: "" };
+        }
+        await new Promise<void>((resolve) => parked.push(resolve));
+        return { code: 137, stdout: "", stderr: "" };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const goal = { message_id: "msg_goal000001", sequence: 1, until: ["said /^DONE\\b/", "after 2h"], started_at: AT, ended_by: null };
+    const client = {
+      async request(method: string, path: string, _token: string, body?: unknown) {
+        if (method === "GET" && path === `/rooms/${ROOM}`) return { room: { id: ROOM, type: "board", state: "open", goal }, memberships: [] };
+        if (method === "GET" && path.startsWith(`/rooms/${ROOM}/wait?`)) {
+          const after = Number(/after=(\d+)/.exec(path)![1]);
+          seen = Math.max(seen, after);
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          return { items: lines.filter((line) => line.sequence > after) };
+        }
+        if (method === "POST" && path === `/rooms/${ROOM}/owner-messages`) said.push((body as { content: string }).content);
+        if (method === "POST" && path === `/rooms/${ROOM}/close`) return { room: { state: "closed", goal: { ...goal, ended_by: { ...(body as object), at: AT } } } };
+        return {};
+      },
+    } as unknown as ApiClient;
+    let tick = Date.parse(AT);
+    await runGoal(client, "sni_owner-seat", "snk_owner", {
+      plan: { image: DEFAULT_IMAGE, agents: seats, workspace, cli: { root: "/opt/cli", entry: "src/main.ts" }, codexAuth: { kind: "api-key" }, claudeAuth: null },
+      roomId: ROOM, inviteToken: "rit_invite", goal: "Find and fix the bugs.", goalSequence: 1, until: goal.until, baseUrl: "http://127.0.0.1:3117", out, checkEveryMs: 60_000, quietChecks: true,
+      loop: "self", restMs: 120_000, messageRouting: "view", mentionGate: true, saidBy: "all", claims: "standing",
+      modules: { ...DEFAULT_MODULES, view: "names" },
+    // A clock that moves a little at each look: the names view looks often, and the run's two hours must outlast the test.
+    }, { docker, now: () => new Date((tick += 20)), sleep: () => new Promise((resolve) => setImmediate(resolve)) });
+
+    expect(calls.some((call) => call.args.includes("SHAREDNET_ACTIVITY_VIEW=names"))).toBe(true);
+    const turns = calls.filter((call) => call.args.includes(containerName(ROOM, "codex-2")) && call.args.includes("codex")).map((call) => call.input!);
+    expect(turns[0]).toContain(NAMES_HELP);
+    const wake = turns[1]!;
+    // The check on a name under codex-2's claim, shown as what it did; the post about docs/ is not codex-2's, only counted.
+    expect(wake).toContain("codex-1: check on src/parser.ts, `go test ./src/...`: exit 1 (turn 1)\nFAIL parser");
+    expect(wake).not.toContain("readme");
+    expect(wake.trimEnd().endsWith("New elsewhere: 1 post, `sharednet read`. The whole tree: /run/sharednet/board.md.")).toBe(true);
+    expect(wake).not.toContain("The board");
+    // Offers are the runner's lines, each naming the one seat it is for.
+    expect(said.some((line) => /^@codex-[12] Offered to you: (src|docs)/.test(line))).toBe(true);
+    const md = await readFile(join(out, "live", "board.md"), "utf8");
+    expect(md).toMatch(/- T\d+ src; on it: codex-2 \(claimed \d+ min ago\)/);
+    expect(md).toMatch(/- codex-1 \(gpt-a\): /);
+  });
+});

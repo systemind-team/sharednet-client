@@ -24,15 +24,19 @@ export interface Workspaces {
   kind: WorkspaceKind;
   /** Run in main after each merge (own only): a non-zero exit undoes the merge. */
   mergeCheck: string | null;
+  /** Run in main when the run ends (own only): failing, main goes back to the last merge after which it passes. Left out: null. */
+  handInCheck?: string | null;
 }
 
 export const SHARED_WORKSPACES: Workspaces = Object.freeze({ kind: "shared", mergeCheck: null }) as Workspaces;
 
-export function parseWorkspaces(kind: string | undefined, mergeCheck: string | undefined): Workspaces {
+export function parseWorkspaces(kind: string | undefined, mergeCheck: string | undefined, handInCheck?: string): Workspaces {
   if (kind !== undefined && kind !== "shared" && kind !== "own") throw localError("invalid_arguments", "--workspaces must be shared or own.");
-  if (mergeCheck !== undefined && kind !== "own") throw localError("invalid_arguments", "--merge-check runs after a seat's turn is merged: add --workspaces own.");
-  if (mergeCheck !== undefined && !mergeCheck.trim()) throw localError("invalid_arguments", "--merge-check needs a command.");
-  return kind === "own" ? { kind, mergeCheck: mergeCheck ?? null } : SHARED_WORKSPACES;
+  for (const [option, command] of [["--merge-check", mergeCheck], ["--hand-in-check", handInCheck]] as const) {
+    if (command !== undefined && kind !== "own") throw localError("invalid_arguments", `${option} runs on what the seats' turns merged: add --workspaces own.`);
+    if (command !== undefined && !command.trim()) throw localError("invalid_arguments", `${option} needs a command.`);
+  }
+  return kind === "own" ? { kind, mergeCheck: mergeCheck ?? null, ...(handInCheck ? { handInCheck } : {}) } : SHARED_WORKSPACES;
 }
 
 /**
@@ -60,8 +64,13 @@ export function workspacesRule(workspaces: Workspaces): string | null {
 
 /** Where main's last good state is kept: what has merged (and passed the check). A copy takes in this, not main's HEAD mid-merge. */
 export const MAIN_REF = "refs/sharednet/main";
+/** Main as the run started: how far back a hand-in may go. */
+const START_REF = "refs/sharednet/start";
+/** Main as the run ended, when the hand-in went back from it. */
+export const UNBUILT_REF = "refs/sharednet/unbuilt";
 
-export type MergeOutcome = "merged" | "nothing" | "conflict" | "refused" | "unresolved" | "check_failed" | "cut";
+/** `handed_in`, `handed_back` and `unbuilt` are the hand-in's (`--hand-in-check`): main passed, went back to a merge that passes, or none did. */
+export type MergeOutcome = "merged" | "nothing" | "conflict" | "refused" | "unresolved" | "check_failed" | "cut" | "handed_in" | "handed_back" | "unbuilt";
 export interface Merge { seat: string; turn: number; outcome: MergeOutcome; files: string[]; output: string; wait_ms: number; check_ms: number; total_ms: number }
 export type Shell = (script: string) => Promise<{ code: number; stdout: string; stderr: string }>;
 
@@ -94,6 +103,7 @@ export class SeatWorkspaces {
   /** Main's mark set where it stands: what a seat's first turn starts from. Each seat's copy is the caller's to make. */
   async prepare(): Promise<void> {
     const marked = await this.git(this.paths.main, ["update-ref", MAIN_REF, "HEAD"]);
+    await this.git(this.paths.main, ["update-ref", START_REF, "HEAD"]);
     if (marked.code !== 0) throw localError("workspace_failed", `--workspaces own needs the workspace to be a git repository with a commit: ${tail(marked)}`);
   }
 
@@ -126,6 +136,8 @@ export class SeatWorkspaces {
       if (left.length) return done("unresolved", left);
     }
     await this.commit(dir, seat, `${seat}: turn ${turn}`);
+    // Nothing new since what the copy last took in from main: said without waiting for the merges before it.
+    if ((await this.git(dir, ["merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD"])).code === 0) return done("nothing");
     return this.locked(async () => {
       const waited = this.options.now() - asked, main = this.paths.main;
       const fetched = await this.git(main, ["fetch", "-q", dir, "HEAD"]);
@@ -164,7 +176,7 @@ export class SeatWorkspaces {
   static told(merge: Merge, mergeCheck: string | null): string | null {
     const turn = `your turn ${merge.turn} was not merged into the team's workspace`;
     switch (merge.outcome) {
-      case "merged": case "nothing": case "cut": return null;
+      case "merged": case "nothing": case "cut": case "handed_in": case "handed_back": case "unbuilt": return null;
       case "unresolved": return `@${merge.seat} ${turn}: your workspace still has conflicts from taking in the others' work, in ${listed(merge.files)}.`;
       case "conflict": return `@${merge.seat} ${turn}: it conflicts with what is there in ${listed(merge.files)}. It stays committed in your workspace, which takes in the others' work when your next turn starts. Git said:\n${merge.output}`;
       case "check_failed": return `@${merge.seat} ${turn}: after it, \`${mergeCheck}\` failed, so it was undone. It stays committed in your workspace. The command said:\n${merge.output}`;
@@ -172,9 +184,48 @@ export class SeatWorkspaces {
     }
   }
 
-  /** After the run: each seat's last state kept in main's repository as refs/seats/<seat>. */
+  /**
+   * When the run ends: main as it is if `check` passes on it; otherwise main goes back to the last merge after which it passes,
+   * found by stepping back 1, 2, 4… merges and then halving the gap, and the end is kept as refs/sharednet/unbuilt. When no merge
+   * since the start passes, main stays as it is.
+   */
+  async handIn(check: string): Promise<Merge> {
+    const main = this.paths.main, asked = this.options.now();
+    let checked = 0;
+    const passes = async (commit: string) => {
+      await this.git(main, ["reset", "-q", "--hard", commit]);
+      const from = this.options.now(), result = await this.sh(`cd ${quote(main)} && ${check}`);
+      checked += this.options.now() - from;
+      return result.code === 0;
+    };
+    const done = (outcome: MergeOutcome, output: string): Merge => ({ seat: "runner", turn: 0, outcome, files: [], output, wait_ms: 0, check_ms: checked, total_ms: this.options.now() - asked });
+    const head = (await this.git(main, ["rev-parse", "HEAD"])).stdout.trim();
+    if (await passes(head)) return done("handed_in", head);
+    const line = [...lines((await this.git(main, ["rev-list", "--first-parent", `${START_REF}..${head}`])).stdout), (await this.git(main, ["rev-parse", START_REF])).stdout.trim()];
+    let bad = 0, good = -1;
+    for (let step = 1; good === -1 && bad < line.length - 1; step *= 2) {
+      const at = Math.min(bad + step, line.length - 1);
+      if (await passes(line[at]!)) good = at;
+      else bad = at;
+    }
+    if (good === -1) {
+      await this.git(main, ["reset", "-q", "--hard", head]);
+      return done("unbuilt", head);
+    }
+    while (good - bad > 1) {
+      const at = (bad + good) >> 1;
+      if (await passes(line[at]!)) good = at;
+      else bad = at;
+    }
+    await this.git(main, ["reset", "-q", "--hard", line[good]!]);
+    await this.git(main, ["update-ref", MAIN_REF, "HEAD"]);
+    await this.git(main, ["update-ref", UNBUILT_REF, head]);
+    return done("handed_back", `${head} -> ${line[good]}, ${good} ${good === 1 ? "merge" : "merges"} back`);
+  }
+
+  /** After the run: each seat's last state kept in main's repository as refs/seats/<seat>, and its checks' snapshots as refs/checks/<seat>/. */
   async finish(seats: readonly string[]): Promise<void> {
-    for (const seat of seats) await this.git(this.paths.main, ["fetch", "-q", this.copy(seat), `+HEAD:refs/seats/${seat}`]);
+    for (const seat of seats) await this.git(this.paths.main, ["fetch", "-q", this.copy(seat), `+HEAD:refs/seats/${seat}`, `+refs/checks/*:refs/checks/${seat}/*`]);
   }
 
   private locked<T>(step: () => Promise<T>): Promise<T> {

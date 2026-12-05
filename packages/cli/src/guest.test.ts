@@ -1019,6 +1019,63 @@ describe("sharednet say and wait", () => {
     expect(JSON.parse(news.stdout).board_news).toEqual(["codex-4 wrote src/parser.ts, a file of your T1"]);
   });
 
+  it("under the names view reads a claim's words in the tree, notes the rest, and answers with how the name stands", async () => {
+    const space = await joinedSpace();
+    const { taskMessage } = await import("./board-controls.ts");
+    const { writeFile } = await import("node:fs/promises");
+    const by = (sequence: number, member: string, name: string, op: "claim" | "note", title: string, text?: string) => ({ ...message(sequence, taskMessage(op, title, text)), sender: { member_id: member, kind: "guest", name } });
+    const page = (items: unknown[]) => ({ body: { items, has_more: false, next_cursor: null } });
+    const file = join(space.root, "board.json");
+    await writeFile(file, JSON.stringify({
+      at: 10 * 60_000,
+      names: [{ id: 1, name: "lib/pure", status: "claimed", on: [{ seat: "codex-3", claimed: 0, wrote: 4 * 60_000 }], last_write: { at: 4 * 60_000, seat: "codex-3", path: "lib/pure/strutils.nim" }, check: null, note: null, stalled: false, offered_to: null }],
+      seats: [{ name: "codex-3", member_id: "i_Other00001" }, { name: "claude-code", member_id: MEMBER_ID }],
+      touched: ["lib/pure/strutils.nim"],
+    }));
+    const tree = "lib/pure/strutils.nim\nlib/pure/os.nim\nlib/pure/json.nim\nconfig/a.go\nplumbing/format/config/b.go\n";
+    const exec: CommandRunner = async () => ({ exitCode: 0, stdout: tree, stderr: "" });
+    const env = { SHAREDNET_ACTIVITY_VIEW: "names", SHAREDNET_TASK_BOARD: "open", SHAREDNET_BOARD_FILE: file };
+    const theirs = by(2, "i_Other00001", "codex-3", "claim", "lib/pure");
+    const mine = by(3, MEMBER_ID, "claude-code", "claim", "lib/pure"), note = by(4, MEMBER_ID, "claude-code", "note", "lib/pure", "Audit the");
+    const claimed = await run(["task", "claim", "Audit the lib/pure", "--json"], space, [page([theirs]), { body: { message: mine } }, page([theirs, mine]), { body: { message: note } }], env, { exec });
+    expect(claimed.stderr).toBe("");
+    const posted = claimed.requests.filter((request) => request.init.method === "POST").map((request) => JSON.parse(String(request.init.body)).content);
+    expect(posted).toEqual([taskMessage("claim", "lib/pure"), taskMessage("note", "lib/pure", "Audit the")]);
+    const reply = JSON.parse(claimed.stdout);
+    expect(reply.progress).toBe("T1 lib/pure; on it: codex-3 (claimed 10 min ago, wrote 6 min ago); last change codex-3, lib/pure/strutils.nim, 6 min ago");
+    // Others are on it: the parts under it nobody has opened or written.
+    expect(reply.untouched).toEqual(["lib/pure/json.nim", "lib/pure/os.nim"]);
+    // A word that lands in two places covers both, and the claim is told where.
+    const config = by(5, MEMBER_ID, "claude-code", "claim", "config");
+    const two = await run(["task", "claim", "config", "--json"], space, [page([]), { body: { message: config } }, page([config])], env, { exec });
+    expect(JSON.parse(two.stdout)).toMatchObject({ places: ["config (1 files)", "plumbing/format/config (1 files)"] });
+    // A number that is no name on the board is refused, with nothing posted.
+    const unknown = await run(["task", "claim", "T9", "--json"], space, [], env, { exec });
+    expect([unknown.exitCode, unknown.stderr.includes("unknown_item"), unknown.requests]).toEqual([2, true, []]);
+  });
+
+  it("runs a check on a name in the seat's workspace and puts what it did on the board, with a snapshot and the turn", async () => {
+    const space = await joinedSpace();
+    const { readTaskAct } = await import("./board-controls.ts");
+    const ran: string[] = [];
+    const exec: CommandRunner = async (command) => {
+      ran.push(command);
+      if (command.startsWith("git -c core.quotePath=off ls-files")) return { exitCode: 0, stdout: "config/a.go\nconfig/b.go\nREADME.md\n", stderr: "" };
+      if (command.includes("commit-tree")) return { exitCode: 0, stdout: "3f2a9c1d0e3f2a9c1d0e3f2a9c1d0e3f2a9c1d0e\n", stderr: "" };
+      return { exitCode: 1, stdout: Array.from({ length: 14 }, (_, i) => `line ${i + 1}`).join("\n") + "\n", stderr: "FAIL config\n" };
+    };
+    const checked = await run(["check", "config", "--json", "--", "go", "test", "./config/...", "-run", "Test(A|B)"], space, [{ status: 201, body: { message: message(2, "x") } }], { SHAREDNET_ACTIVITY_VIEW: "names", SHAREDNET_TURN: "4" }, { exec });
+    expect(checked.stderr).toBe("");
+    // Several words after -- are quoted for the shell; --json after -- is the command's own.
+    expect(ran[1]).toBe("go test ./config/... -run 'Test(A|B)'");
+    expect(JSON.parse(checked.stdout)).toMatchObject({ name: "config", exit_code: 1, snapshot: "3f2a9c1d0e3f2a9c1d0e3f2a9c1d0e3f2a9c1d0e" });
+    const act = readTaskAct(JSON.parse(String(checked.requests[0]!.init.body)).content)!;
+    expect(act).toMatchObject({ op: "check", title: "config", command: "go test ./config/... -run 'Test(A|B)'", exit_code: 1, snapshot: "3f2a9c1d0e3f2a9c1d0e3f2a9c1d0e3f2a9c1d0e", turn: 4 });
+    expect(String(act.tail).split("\n")).toEqual([...Array.from({ length: 9 }, (_, i) => `line ${i + 6}`), "FAIL config"]);
+    const bad = await run(["check", "config"], space, [], {}, { exec });
+    expect(bad.stderr).toContain("Usage: sharednet check <name> -- <command>");
+  });
+
   it("replays task history across pages and allows only the owner to finish", async () => {
     const space = await joinedSpace();
     const claim = { ...message(2, '[sharednet-task:v1] {"op":"claim","title":"Parser"}'), sender: { member_id: MEMBER_ID, kind: "guest", name: "claude-code" } };
