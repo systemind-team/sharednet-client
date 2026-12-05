@@ -7,6 +7,7 @@ import { RUNNER_VIEW_DIR, RUNNER_VIEW_EVERY_MS, RUNNER_VIEW_HELP, RoomLog, Runne
 import { BOARD_VIEW_EVERY_MS, BOARD_VIEW_HELP, BoardView, OWN_VIEW_HELP, OwnView } from "./modules/board-view.ts";
 import { ACTIVITY_HELP, TASK_BOARD_HELP, TASK_JUDGE_HELP, keepsBoard, renderActivity } from "./modules/state.ts";
 import { ClaimBoard, QUIET_MS, restingNote, standingRule, type Claims } from "./modules/standing.ts";
+import { startNote, startOutcome, startScript, type StartFrom, type StartOutcome } from "./modules/start-from.ts";
 import { seatLabel } from "./modules/team.ts";
 import { reachable, topologyHelp } from "./modules/topology.ts";
 import { SeatWorkspaces, turnTempDir, workspacesRule, type Merge } from "./modules/workspaces.ts";
@@ -592,7 +593,7 @@ const COOPERATIVE_TURNS = [
 const COOPERATIVE_REMINDER = "Continue under the cooperative-turn policy: complete one bounded work unit, publish actionable results with sharednet say, then finish your response and end your turn. If blocked, request what you need and yield; do not poll or wait. A handoff is not DONE.";
 
 /** What one Agent is told first: who it is, the goal, how the Room ends, and how to speak. */
-export function openingPrompt(input: { seat: AgentSpec; seats: Array<AgentSpec & { member_id?: string | null }>; roomType?: "board" | "compiled"; roomId: string; goal: string; goalSequence: number; until: string[]; saidBy?: "any" | "all"; claims?: Claims; mentionGate?: boolean; taskGate?: boolean; messageRouting?: MessageRouting; turnPolicy?: TurnPolicy; modules?: HarnessModules; loop?: SeatLoop; restMs?: number }): string {
+export function openingPrompt(input: { seat: AgentSpec; seats: Array<AgentSpec & { member_id?: string | null }>; roomType?: "board" | "compiled"; roomId: string; goal: string; goalSequence: number; until: string[]; saidBy?: "any" | "all"; claims?: Claims; mentionGate?: boolean; taskGate?: boolean; messageRouting?: MessageRouting; turnPolicy?: TurnPolicy; modules?: HarnessModules; loop?: SeatLoop; restMs?: number; start?: string | null }): string {
   const others = input.seats.filter((seat) => seat.name !== input.seat.name).map((seat) => input.roomType === "compiled" ? `${seat.name} (${seat.member_id ?? "not seated"})` : seatLabel(seat, input.modules?.roster));
   const single = input.seats.length === 1;
   // A pattern is put in words: shown as written, it gets posted as written (docs/decisions/2026-11-29-goal-run-is-a-reliable-pipe.md, D5).
@@ -606,6 +607,7 @@ export function openingPrompt(input: { seat: AgentSpec; seats: Array<AgentSpec &
     "<goal>",
     input.goal.trim(),
     "</goal>",
+    ...(input.start ? ["", input.start] : []),
     "",
     `The Room ends when the first of these happens: ${claim.shown.join("; ")}.`,
     ...(claim.imperative !== null
@@ -1318,12 +1320,26 @@ export async function runGoal(
     }
   };
 
+  /** --start-from: each earlier result a branch, its files nothing earlier took put in the workspace (and checked); what the opening says. */
+  let started: string | null = null;
+  const startFrom = async (start: StartFrom) => {
+    const outcomes: StartOutcome[] = [];
+    for (const result of start.results) {
+      const ran = await exec(null, ["sh", "-c", startScript(CONTAINER_WORKSPACE, result.name)], { input: result.patch, ...(start.check ? { set: { START_CHECK: start.check } } : {}) });
+      if (ran.code !== 0) throw localError("container_failed", `--start-from ${result.name} could not be put in: ${ran.stderr.trim()}`);
+      outcomes.push(startOutcome(result.name, ran.stdout));
+    }
+    await writeFile(join(input.out, "start.json"), `${JSON.stringify(outcomes, null, 1)}\n`);
+    return startNote(outcomes, start.check);
+  };
+
   /** The checks' container, then each Agent's container and seat; a start that fails closes the Room it opened. */
   const setUp = async () => {
     if (isolated) await startGateway();
     if (seatWorkspaces) await forkWorkspaces();
     const checker = await startChecks();
     if (checker.code !== 0) throw localError("container_failed", `The checks' container did not start: ${checker.stderr.trim()}`);
+    if (modules.startFrom) started = await startFrom(modules.startFrom);
     // --workspaces own: main's mark of what has merged and passed, which a seat's turn starts from.
     if (seatWorkspaces) await seatWorkspaces.prepare();
     // Isolated, each container forwards its loopback to the gateway; otherwise only a development service is forwarded, to this machine.
@@ -1639,7 +1655,7 @@ export async function runGoal(
       seat.health.down_s += Math.max(0, Math.round((dependencies.now().getTime() - since) / 1_000));
     };
     const seatLoop = async (seat: SeatRecord) => {
-      let prompt = openingPrompt({ seat, seats: records, roomType: input.roomType, roomId: input.roomId, goal: input.goal, goalSequence: input.goalSequence, until: input.until, mentionGate: input.mentionGate, taskGate: input.taskGate, messageRouting, turnPolicy, modules, ...selfLoop, ...(saidBy === "all" ? { saidBy } : {}), ...(board ? { claims: input.claims } : {}) });
+      let prompt = openingPrompt({ seat, seats: records, roomType: input.roomType, roomId: input.roomId, goal: input.goal, goalSequence: input.goalSequence, until: input.until, mentionGate: input.mentionGate, taskGate: input.taskGate, messageRouting, turnPolicy, modules, ...selfLoop, ...(saidBy === "all" ? { saidBy } : {}), ...(board ? { claims: input.claims } : {}), start: started });
       // A seat taken up again resumes its own session with the new goal and what has changed; a seat
       // that starts fresh in such a run gets the whole opening, and is told the swarm has worked before.
       let taken = resume?.seats.get(seat.name) ?? null;

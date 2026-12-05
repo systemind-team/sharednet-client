@@ -25,7 +25,7 @@ before any of these options existed. A run records what it used in `episode.json
 | Module | Decides | Reference setting | Options |
 | --- | --- | --- | --- |
 | Team | who is on the team | the seats you name, one model each | `--agent` (once per seat), `--reasoning-effort`, `--context-window`, `--compact-at`, `--probe` + `--probe-every`, `--roster` |
-| Start | how the goal reaches the team | every seat gets the goal at once | none yet |
+| Start | how the goal reaches the team | every seat gets the goal at once, on the plain workspace | `--start-from` + `--start-check` |
 | Activation | what resumes a seat, and when its turn ends | a teammate's post resumes every idle seat once the board has been quiet for 2 s | `--message-routing`, `--turn-policy`, `--loop` + `--rest`, `--turn-limit`, `--disallow-tools` |
 | Delivery | which posts a resumed seat is given, and what else comes with them | everything new at the start of the turn; more on `sharednet read` | `--mention-gate`, `--topology`, `--activity-view[=runner]` |
 | Board | what a post is, and what a seat may publish | plain posts | `--task-gate`, `--task-judge`, `--task-board`, `--message-schema`, `--type compiled` |
@@ -54,6 +54,14 @@ Not yet: adding or retiring a seat during a run, roles.
 
 `goal run` has one way to start: every seat receives the goal in its first turn. The planner-first
 and staggered starts of the report have no option yet.
+
+- New: `--start-from <name>=<patch>[,...] [--start-check <command>]`: the team starts from earlier work on the same goal
+  (other runs' results, as patches on the workspace, in the order they finished) instead of the plain workspace. Each
+  result becomes a branch of the workspace's repository; the workspace takes, result by result, every file that result
+  changed and no earlier one did, so a file more than one changed keeps the first one's version. With `--start-check`, a
+  result whose files leave the command failing is left out of the tree and stays a branch. The opening says which results
+  are in, which files more than one changed and the branch names; each result's outcome is in `start.json`. A fresh shared
+  workspace only (not with `--workspaces own` or `--resume-from`). For Start; it also sets where Workspace begins.
 
 ### Activation
 
@@ -238,6 +246,7 @@ with `index.ts` holding their defaults, the run record and the environment a sea
 | `protocol.ts` | `--message-schema` | Board |
 | `information.ts` | `--probe` | Team |
 | `standing.ts` | `--claims standing` | Stop (and Activation for standing seats) |
+| `start-from.ts` | `--start-from`, `--start-check` | Start |
 | `workspaces.ts` | `--workspaces`, `--merge-check`, `--tmp` | Workspace |
 
 ## Rules for adding an option

@@ -357,6 +357,16 @@ describe("reach: forming a group from the account CLI", () => {
     }
   });
 
+  it("takes --start-from only as <name>=<patch> pairs on a fresh shared workspace, before anything is sent", async () => {
+    const lone = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--start-check", "make test"], []);
+    expect(lone.stderr.join(" ")).toContain("--start-check checks earlier results: add --start-from");
+    const malformed = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--start-from", "D"], []);
+    expect(malformed.stderr.join(" ")).toContain("--start-from is <name>=<patch file>");
+    const own = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--start-from", "D=package.json", "--workspaces", "own"], []);
+    expect(own.stderr.join(" ")).toContain("does not go with --workspaces own or --resume-from");
+    expect([lone.requests, malformed.requests, own.requests]).toEqual([[], [], []]);
+  });
+
   it("keeps named tools from Claude Code seats and refuses the list for a run without one, before anything is sent", async () => {
     const codexOnly = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--disallow-tools", "ScheduleWakeup"], []);
     expect(codexOnly.exitCode).not.toBe(0);
