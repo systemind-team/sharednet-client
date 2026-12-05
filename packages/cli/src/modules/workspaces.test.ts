@@ -3,7 +3,8 @@ import { mkdtemp, readFile, rm, writeFile, mkdir, access } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { MAIN_REF, SeatWorkspaces, parseWorkspaces, workspacesRule, type Shell } from "./workspaces.ts";
+import { MAIN_REF, SeatWorkspaces, UNBUILT_REF, parseWorkspaces, workspacesRule, type Shell } from "./workspaces.ts";
+import { SNAPSHOT } from "./names-seat.ts";
 
 const cleanup: string[] = [];
 afterEach(async () => {
@@ -143,11 +144,65 @@ describe("--workspaces own", () => {
     expect(git(main, "show", "refs/seats/a:f.txt")).toBe("kept\n");
   });
 
+  it("says a turn that changed nothing without waiting for the merges before it", async () => {
+    const { workspaces } = await team("sleep 1");
+    await workspaces.takeIn("b");
+    await writeFile(join(workspaces.copy("a"), "f.txt"), "ONE\ntwo\nthree\n");
+    const order: string[] = [];
+    const a = workspaces.give("a", 1).then((merge) => order.push(`a ${merge.outcome}`));
+    await new Promise((resolve) => setTimeout(resolve, 300));   // a's merge holds the lock while its check sleeps
+    const b = workspaces.give("b", 1).then((merge) => order.push(`b ${merge.outcome}`));
+    await Promise.all([a, b]);
+    expect(order).toEqual(["b nothing", "a merged"]);
+  });
+
+  it("hands main in at the last merge after which the hand-in check passes, and keeps the end it went back from", async () => {
+    const { main, workspaces } = await team();
+    const turn = async (n: number, file: string, text: string) => {
+      await workspaces.takeIn("a");
+      await writeFile(join(workspaces.copy("a"), file), text);
+      expect((await workspaces.give("a", n)).outcome).toBe("merged");
+    };
+    await turn(1, "f.txt", "good\n");
+    const good = git(main, "rev-parse", "HEAD").trim();
+    await turn(2, "f.txt", "BROKEN\n");
+    await turn(3, "g.txt", "more\n");
+    await turn(4, "h.txt", "more\n");
+    const end = git(main, "rev-parse", "HEAD").trim();
+    const handed = await workspaces.handIn("! grep -q BROKEN f.txt");
+    expect([handed.outcome, handed.output]).toEqual(["handed_back", `${end} -> ${good}, 3 merges back`]);
+    expect([git(main, "rev-parse", "HEAD").trim(), git(main, "rev-parse", MAIN_REF).trim(), git(main, "rev-parse", UNBUILT_REF).trim()]).toEqual([good, good, end]);
+    expect(await readFile(join(main, "f.txt"), "utf8")).toBe("good\n");
+    // Passing as it is, main stays.
+    expect((await workspaces.handIn("true")).outcome).toBe("handed_in");
+    expect(git(main, "rev-parse", "HEAD").trim()).toBe(good);
+    // Nothing since the start passes: main stays as it is.
+    expect((await workspaces.handIn("false")).outcome).toBe("unbuilt");
+    expect(git(main, "rev-parse", "HEAD").trim()).toBe(good);
+  });
+
+  it("keeps the snapshots a seat's checks took as refs/checks/<seat>/, made without moving its files or its index", async () => {
+    const { main, workspaces } = await team();
+    const copy = workspaces.copy("a");
+    await writeFile(join(copy, "f.txt"), "edited\n");
+    await writeFile(join(copy, "new.txt"), "untracked\n");
+    const status = git(copy, "status", "--porcelain");
+    const snapshot = (await sh(`cd '${copy}' && ${SNAPSHOT}`)).stdout.trim();
+    expect(snapshot).toMatch(/^[0-9a-f]{40}$/);
+    expect(git(copy, "status", "--porcelain")).toBe(status);
+    expect([git(copy, "show", `${snapshot}:f.txt`), git(copy, "show", `${snapshot}:new.txt`)]).toEqual(["edited\n", "untracked\n"]);
+    expect(() => git(copy, "cat-file", "-e", `${snapshot}:build/tool`)).toThrow();   // what git ignores is not in it
+    await workspaces.finish(["a", "b"]);
+    expect(git(main, "rev-parse", `refs/checks/a/${snapshot}`).trim()).toBe(snapshot);
+  });
+
   it("is off unless asked, and says where a seat's changes go", () => {
     expect(parseWorkspaces(undefined, undefined)).toEqual({ kind: "shared", mergeCheck: null });
     expect(parseWorkspaces("own", "make check")).toEqual({ kind: "own", mergeCheck: "make check" });
     expect(() => parseWorkspaces("mine", undefined)).toThrow("--workspaces must be shared or own");
     expect(() => parseWorkspaces(undefined, "make check")).toThrow("add --workspaces own");
+    expect(parseWorkspaces("own", undefined, "go build ./...")).toEqual({ kind: "own", mergeCheck: null, handInCheck: "go build ./..." });
+    expect(() => parseWorkspaces(undefined, undefined, "go build ./...")).toThrow("--hand-in-check runs on what the seats' turns merged: add --workspaces own.");
     expect(workspacesRule(parseWorkspaces(undefined, undefined))).toBeNull();
     expect(workspacesRule(parseWorkspaces("own", "make check"))).toContain("after which `make check` fails");
   });

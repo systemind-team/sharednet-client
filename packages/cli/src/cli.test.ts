@@ -344,6 +344,13 @@ describe("reach: forming a group from the account CLI", () => {
     const unviewed = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--message-routing", "view"], []);
     expect(unviewed.stderr.join(" ")).toContain("add --activity-view=own");
     expect(unviewed.requests).toEqual([]);
+    // The names view is what a seat is shown and whom a record wakes in one: it stands alone.
+    for (const extra of [["--activity-view=own"], ["--task-board", "open"], ["--message-routing", "mentions-only"]]) {
+      const doubled = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--view", "names", ...extra], []);
+      expect([doubled.stderr.join(" ").includes("--view names decides what each agent is shown and whom a record wakes"), doubled.requests]).toEqual([true, []]);
+    }
+    const other = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--view", "own"], []);
+    expect(other.stderr.join(" ")).toContain("--view is names.");
     const unopened = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--activity-view=board"], []);
     expect(unopened.stderr.join(" ")).toContain("add --task-board open");
     expect([unboarded.requests, unopened.requests]).toEqual([[], []]);

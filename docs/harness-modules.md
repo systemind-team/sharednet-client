@@ -1,12 +1,13 @@
 # Harness modules
 
-`goal run` has a fixed core and seven modules. The core is what every run needs: one container
+`goal run` has a fixed core and eight modules. The core is what every run needs: one container
 per Agent with a private home, the image, the network (`--isolate`, `--web-search`,
 `--model-api`), the sign-ins, the turn loop and the run record (`--out`, `--name`). A module is
 one decision about how the team works together, with a reference setting and options that
 change it. Six of the modules are the ones the DRAC technical report names (Team, Start,
 Activation, Delivery, Board, Stop); Workspace is added here because how work lands is a decision
-of the same kind.
+of the same kind, and View because what a seat is shown and what wakes it are one decision when a record wakes only
+those whose view it changes. The picture below shows the first seven.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/sharednet-modules-dark.svg">
@@ -30,7 +31,8 @@ before any of these options existed. A run records what it used in `episode.json
 | Delivery | which posts a resumed seat is given, and what else comes with them | everything new at the start of the turn; more on `sharednet read` | `--mention-gate`, `--topology`, `--activity-view[=runner]` |
 | Board | what a post is, and what a seat may publish | plain posts | `--task-gate`, `--task-judge`, `--task-board`, `--message-schema`, `--type compiled` |
 | Stop | when the run ends | the first `--until` trigger to fire | `--until`, `--said-by`, `--claims`, `--check-every`, `--quiet-checks` |
-| Workspace | where work lands | one shared `/workspace` that every seat writes to | `--workspace`, `--workspaces`, `--merge-check`, `--tmp` |
+| Workspace | where work lands | one shared `/workspace` that every seat writes to | `--workspace`, `--workspaces`, `--merge-check`, `--hand-in-check`, `--tmp` |
+| View | what each seat is shown and whom a record wakes, as one | Delivery and Activation as set there | `--view names` |
 
 Options marked new below came with the modules; the others were there before and are listed so
 that every option has one place.
@@ -207,6 +209,54 @@ programs leave in their temporary directory, such as a test suite's scratch repo
 pile up in the seat's container over a run: one `go test ./...` on go-git leaves about 1 GB, and 64
 seats filled a 290 GB disk in 69 minutes. Paths a program names itself (`/tmp/x`) stay where they
 are. The default, `--tmp container`, is the container's own `/tmp` for the whole run.
+A turn that changed nothing since its copy last took in the shared folder is said to be `nothing` without waiting for the
+merges before it.
+
+New: `--hand-in-check <command>` (with `--workspaces own`) runs the command in the shared folder when the run ends, after the
+last merges. If it fails there, the shared folder goes back to the last merge after which it passes (found by stepping back 1,
+2, 4… merges, then halving), and where it was is kept as `refs/sharednet/unbuilt`; when no merge since the start passes, it
+stays as it is. The outcome is a line of `merges.ndjson` (`handed_in`, `handed_back`, `unbuilt`). Like a goal check, the
+command may use only what the seats can see.
+
+### View
+
+New: `--view names` is one module for what each seat is shown and whom a record wakes; it stands in for `--activity-view`,
+`--task-board` and `--message-routing`, which stay as they were for runs to compare against.
+
+- **Names.** Everything is called by a name, with `/` between its parts: the workspace's directories and files, listed in the
+  checks' container as the run starts (what git tracks or does not ignore), and the names agents claim. One rule matches
+  them: a name covers every path that holds it as whole parts in a row, anywhere (`lib/system` covers `lib/system/io.nim`,
+  `bace` covers `work/codex-3/bace/out.csv`, `io` does not cover `io.nim`). A seat's own `sharednet task claim` reads the
+  claim's words in the tree, listed in its own container: the first word that lands there (a path first) is the name, whole
+  when it lands in one place; the other words are a note. Landing in several places, the word covers them all and the reply
+  lists each with its files. A claim under a claimed name is a part of it: that is how a team splits work, as finely as it
+  likes. Nothing is refused: a claim of a name others are on puts the seat on it with them (as `--activity-view=own`).
+- **What the runner sees.** Writes, from the seats' streams as before, and opens: the paths a command names (Codex's commands,
+  Claude Code's Bash, Read, Grep, Glob), never a command over the whole tree (`grep -r x .`, `go test ./...`). A seat is on a
+  name when it claimed it, or wrote under it in the last 10 minutes; opening a path does not put it there.
+- **Who a record wakes.** A post reaches the seats it names, and those on a name it is on: an act's own name; the paths a post
+  gives (a word with a `/` or a `.ext`, a claimed name, an item's number); a post that gives none, its sender's names. The
+  runner's lines reach only whom they name. A wake carries those records only, an act shown as what it did, and one line: how
+  many posts it was not handed and where the whole tree is. When a seat's turn merges, those on the names of what it changed
+  are told so by name.
+- **Offers.** Every few seconds, each seat on no name and holding no offer may be offered one, in a runner line naming it.
+  First a name another model looked at and left: someone opened, wrote or claimed under it, nothing has been opened, written
+  or checked under it for 10 minutes, and nobody of the seat's model has looked at it; each such name is offered to each model
+  once. Then the shallowest names nobody has opened or written under and nobody is on, never the whole workspace (at the
+  start, the top level). Among the seats a name fits, rendezvous hashing picks one. An offer is kept until someone else
+  claims or writes the name; a seat whose DONE stands is offered one name.
+- **The board.** `board.md` lists the names something happened on (someone on it, written, checked, noted or offered), each
+  with who is on it and since when, its last change, its last check's exit code and last line, its note and whether it has
+  stalled (nothing opened, written or checked under it for 10 minutes), then one line per agent: its model and effort,
+  whether it is in a turn and for how long, resting or has said DONE, and its names. `board.json` is the same as data, from
+  which a claim is answered with how its name stands and, with others on it, the parts under it nobody has touched.
+- **`sharednet check <name> -- <command>`.** The command runs in the seat's own container and workspace. What it did goes on
+  the board as the seat's act on that name: the command line, its exit code, its last ten lines, the seat's turn and a
+  snapshot of the workspace as it was (a commit through an index of its own, so neither the files nor the seat's index move,
+  kept as `refs/checks/<commit>`; with own workspaces they are gathered into the shared folder as `refs/checks/<seat>/`).
+  Whether the result is good is not judged: the command prints what it prints, and may use only what the seats can see.
+
+The opening adds one line of use per action and nothing else.
 
 ## Presets
 
@@ -238,7 +288,8 @@ with `index.ts` holding their defaults, the run record and the environment a sea
 | `protocol.ts` | `--message-schema` | Board |
 | `information.ts` | `--probe` | Team |
 | `standing.ts` | `--claims standing` | Stop (and Activation for standing seats) |
-| `workspaces.ts` | `--workspaces`, `--merge-check`, `--tmp` | Workspace |
+| `workspaces.ts` | `--workspaces`, `--merge-check`, `--hand-in-check`, `--tmp` | Workspace |
+| `names.ts`, `names-view.ts`, `names-seat.ts` | `--view names`, `sharednet check` | View |
 
 ## Rules for adding an option
 

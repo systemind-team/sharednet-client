@@ -6,11 +6,13 @@ import { isAbsolute, join as joinPath, resolve as resolvePathFrom } from "node:p
 import { ApiClient, resolveBaseUrl, sameOrigin } from "./api-client.ts";
 import { compiledPrompt, type CompiledState } from "./compiled.ts";
 import { clearPendingReply, readPendingReply, writePendingReply, type PendingReply } from "./reply-outbox.ts";
-import { addTask, claimTask, controlEvent, controlPaths, latestForeignTaskSequence, noteRead, noteTasks, noteTasksSeen, pendingMentions, projectTasks, readMark, readThrough, recentTasks, taskKey, taskMessage, withControlLock, type BoardMessage, type Task, type TaskAct } from "./board-controls.ts";
+import { addTask, checkMessage, claimTask, controlEvent, controlPaths, latestForeignTaskSequence, noteRead, noteTasks, noteTasksSeen, pendingMentions, projectTasks, readMark, readThrough, recentTasks, taskKey, taskMessage, withControlLock, type BoardMessage, type Task, type TaskAct } from "./board-controls.ts";
 import { isDirected, sbarMissing, sbarRefusal } from "./modules/protocol.ts";
 import { closestHeldTask, duplicateRefusal } from "./modules/state.ts";
 import { BOARD_JSON, type BoardState } from "./modules/board-view.ts";
 import { boardNews, itemTitle, overlapping, readBoard, seatName, type BoardSeen } from "./modules/board-news.ts";
+import { NAMES_JSON, NAMES_MD, describeName } from "./modules/names-view.ts";
+import { listTree, nameOf, progress, readNames, runCheck } from "./modules/names-seat.ts";
 import { accountCredentialFrom, withCredentialLock } from "./login.ts";
 import { CliError, localError } from "./errors.ts";
 import { computeLocalInstanceKey } from "./instance-computation.ts";
@@ -1245,7 +1247,12 @@ async function task(args: string[], dependencies: GuestDependencies): Promise<un
   // --activity-view=board or own: the runner's board, where an item is also named by its number (12 or T12).
   const view = dependencies.env.SHAREDNET_ACTIVITY_VIEW;
   const board = view === "board" || view === "own" ? await readBoard(dependencies.env.SHAREDNET_BOARD_FILE ?? BOARD_JSON) : null;
-  const title = reference === undefined ? undefined : itemTitle(board, reference);
+  // --view names: a reference is a number on the board or words looked up in the workspace's tree; the other words are a note.
+  const names = view === "names" ? await readNames(dependencies.env.SHAREDNET_BOARD_FILE ?? NAMES_JSON) : null;
+  const tree = view === "names" && reference !== undefined ? await listTree(dependencies.exec ?? defaultExec) : null;
+  const named = tree ? nameOf(reference!, names, tree) : null;
+  if (tree && !named) throw localError("unknown_item", `No name ${reference} is on the board${names ? "" : " yet"}: give the name itself, or see the numbers in ${NAMES_MD}.`);
+  const title = named?.name ?? (reference === undefined ? undefined : itemTitle(board, reference));
   if ((view === "board" || view === "own") && reference !== undefined && /^T?\d+$/iu.test(reference.trim()) && title === reference) {
     throw localError("unknown_item", `No item ${reference} is on the board${board ? "" : " yet"}: name the item by its title, or see the numbers with sharednet task list.`);
   }
@@ -1260,6 +1267,10 @@ async function task(args: string[], dependencies: GuestDependencies): Promise<un
       if (!result.message?.sequence) throw localError("task_state_incomplete", "The task post has no committed sequence.");
       return result.message;
     };
+    if (action === "list" && view === "names") {
+      const at = names?.at ?? 0;
+      return { room_id: state.room_id, names: (names?.names ?? []).filter((name) => name.status !== "done" && name.on.length > 0).map((name) => describeName(name, at)), whole: NAMES_MD };
+    }
     if (action === "list") {
       const tasks = projectTasks(await list());
       await noteTasks(paths, tasks, state.member_id);
@@ -1272,6 +1283,13 @@ async function task(args: string[], dependencies: GuestDependencies): Promise<un
     const content = taskMessage(action as TaskAct, title!, text);
     // --activity-view=own: everyone on an item alike, and nothing refused (ownTask).
     if (view === "own") return ownTask(action as TaskAct, title!, text, { list, post, me: state.member_id, board, paths, roomId: state.room_id });
+    // --view names: the same acts on a name; a claim's other words are its note, and it is told how the name stands.
+    if (view === "names") {
+      const done = await ownTask(action as TaskAct, title!, text, { list, post, me: state.member_id, board: null, paths, roomId: state.room_id }) as Record<string, unknown>;
+      if (action !== "claim") return done;
+      if (named!.note && (done.task as Task | undefined)?.status === "claimed") await post(taskMessage("note", title!, named!.note));
+      return { ...done, ...progress(names, title!, named!.places, tree!, names?.seats.find((seat) => seat.member_id === state.member_id)?.name ?? null) };
+    }
     // Who else is on the files a new item names: said, never refused (the board view).
     const others = (claimed: object) => {
       const on = board ? overlapping(board, title!, seatName(board, state.member_id)) : [];
@@ -4425,6 +4443,7 @@ async function wakeVerb(args: string[], dependencies: GuestDependencies): Promis
 
 export type GuestVerb =
   | "wake"
+  | "check"
   | "task"
   | "timer"
   | "serve"
@@ -4456,6 +4475,7 @@ export type GuestVerb =
 export function isGuestVerb(value: string | undefined): value is GuestVerb {
   return (
     value === "wake" ||
+    value === "check" ||
     value === "task" ||
     value === "timer" ||
     value === "serve" ||
@@ -4524,6 +4544,28 @@ async function ownTask(action: TaskAct, title: string, text: string | undefined,
   return said(await act("done", (task) => task?.status === "done"));
 }
 
+/**
+ * `sharednet check <name> -- <command>` (`--view names`): the command runs here, in the seat's own workspace, and what it did
+ * goes on the board as the seat's act on that name: the command line, its exit code, its last lines, the seat's turn, and a
+ * snapshot of the workspace as it was (refs/checks/). One argument after `--` is a shell command as it is; several are quoted.
+ */
+async function check(args: string[], dependencies: GuestDependencies): Promise<unknown> {
+  const at = args.indexOf("--"), words = at === -1 ? [] : args.slice(at + 1);
+  const parsed = parseGuestArguments(at === -1 ? args : args.slice(0, at));
+  assertOnlyOptions(parsed, ["as"]);
+  const command = words.length === 1 ? words[0]! : words.map((word) => (/^[\w./:=@%+-]+$/u.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`)).join(" ");
+  if (parsed.positionals.length !== 1 || !command.trim()) throw localError("invalid_arguments", "Usage: sharednet check <name> -- <command>");
+  const exec = dependencies.exec ?? defaultExec, tree = await listTree(exec);
+  const named = nameOf(parsed.positionals[0]!, await readNames(dependencies.env.SHAREDNET_BOARD_FILE ?? NAMES_JSON), tree);
+  if (!named) throw localError("unknown_item", `No name ${parsed.positionals[0]} is on the board: give the name itself.`);
+  const { client, state, credential } = await currentSeat(dependencies, stringOption(parsed, "as"));
+  const ran = await runCheck(exec, command);
+  const turn = Number(dependencies.env.SHAREDNET_TURN);
+  const content = checkMessage(named.name, { command, exit_code: ran.exit_code, tail: ran.tail, snapshot: ran.snapshot, turn: Number.isSafeInteger(turn) && turn > 0 ? turn : null });
+  await client.request<{ message: BoardMessage }>("POST", `/rooms/${encodeURIComponent(state.room_id)}/messages`, credential.member_token, { content }, { "idempotency-key": randomUUID() });
+  return { room_id: state.room_id, name: named.name, exit_code: ran.exit_code, snapshot: ran.snapshot, output: ran.output };
+}
+
 /** The commands a seat runs mid-turn that end, under the board view, with what changed on its items since it last looked. */
 const NEWS_VERBS: ReadonlySet<string> = new Set(["read", "say", "task", "whoami", "files"]);
 
@@ -4555,6 +4597,7 @@ async function withBoardNews(result: unknown, dependencies: GuestDependencies, c
 async function guestVerb(verb: GuestVerb, args: string[], dependencies: GuestDependencies): Promise<unknown> {
   if (verb === "wake") return wakeVerb(args, dependencies);
   if (verb === "task") return task(args, dependencies);
+  if (verb === "check") return check(args, dependencies);
   if (verb === "act" || verb === "open" || verb === "deliver") return compiledCommand(verb, args, dependencies);
   if (verb === "timer") return timer(args, dependencies);
   if (verb === "serve") return serve(args, dependencies);

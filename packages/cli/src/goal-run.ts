@@ -10,6 +10,7 @@ import { ClaimBoard, QUIET_MS, restingNote, standingRule, type Claims } from "./
 import { seatLabel } from "./modules/team.ts";
 import { reachable, topologyHelp } from "./modules/topology.ts";
 import { SeatWorkspaces, turnTempDir, workspacesRule, type Merge } from "./modules/workspaces.ts";
+import { LIST_TREE, NAMES_HELP, NamesView, actLine } from "./modules/names-view.ts";
 import { TASK_HELP, MENTION_HELP, TASK_PROFILE, TASK_HOOK, TASK_HOOK_SETTINGS } from "./task-guard.ts";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -676,6 +677,7 @@ export function moduleHelp(seat: string, names: readonly string[], modules: Harn
     ...(modules.messageSchema === "sbar" ? [SBAR_HELP] : []),
     ...(modules.probe ? [PROBE_HELP] : []),
     ...(modules.workspaces ? [workspacesRule(modules.workspaces)].filter((rule): rule is string => rule !== null) : []),
+    ...(modules.view === "names" ? [NAMES_HELP] : []),
   ];
 }
 
@@ -1084,9 +1086,9 @@ export async function runGoal(
   // Who is in a turn now: the activity view reads it, so it is the runner's record, not a seat's word.
   const busy = new Set<string>();
   // --task-gate or --task-board open: task acts are state, not news; a wake drops them and they start no turn.
-  const boardActsAreState = (input.taskGate ?? false) || modules.taskBoard === "open";
+  const boardActsAreState = (input.taskGate ?? false) || modules.taskBoard === "open" || modules.view === "names";
   // --activity-view=runner (modules/runner-view.ts): the whole table goes to `live/` in the record, which every seat mounts read-only.
-  const live = modules.activityView === "runner" || keepsBoard(modules.activityView) ? join(input.out, "live") : null;
+  const live = modules.activityView === "runner" || keepsBoard(modules.activityView) || modules.view === "names" ? join(input.out, "live") : null;
   if (input.harnessMode && turnPolicy !== "legacy") throw localError("invalid_arguments", "--turn-policy cooperative-v1 cannot override a frozen --harness-mode.");
   if (turnPolicy === "cooperative-v1" && (plan.agents.length < 2 || input.roomType === "compiled")) throw localError("invalid_arguments", "--turn-policy cooperative-v1 requires a multi-agent board Room.");
   const loop = input.loop ?? "wake";
@@ -1310,11 +1312,14 @@ export async function runGoal(
   const merged = async (seat: SeatRecord, merge: Merge, tell: boolean) => {
     await appendFile(join(input.out, "merges.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), ...merge })}\n`);
     const told = tell ? SeatWorkspaces.told(merge, ownWorkspaces?.mergeCheck ?? null) : null;
-    if (!told) return;
+    if (told) await runnerSays(told, `${seat.name}'s unmerged turn`);
+  };
+  /** A line of the runner's in the Room: it reaches whom it names. */
+  const runnerSays = async (content: string, what: string) => {
     try {
-      await client.request("POST", `/rooms/${encodeURIComponent(input.roomId)}/owner-messages`, apiKey, { content: told, as: "runner" });
+      await client.request("POST", `/rooms/${encodeURIComponent(input.roomId)}/owner-messages`, apiKey, { content, as: "runner" });
     } catch (error) {
-      log(`goal: ${seat.name}'s unmerged turn was not said in the Room (${error instanceof CliError ? error.code : "error"})\n`);
+      log(`goal: ${what} was not said in the Room (${error instanceof CliError ? error.code : "error"})\n`);
     }
   };
 
@@ -1500,7 +1505,8 @@ export async function runGoal(
       if (view) void feed(() => view.turn(seat.name, true));
       const result = await exec(seat, command, {
         input: prompt,
-        ...(tmp ? { set: { TMPDIR: tmp } } : {}),
+        // --tmp turn: the turn's own temporary directory; --view names: a check knows which turn of the seat's it ran in.
+        ...(tmp || modules.view === "names" ? { set: { ...(tmp ? { TMPDIR: tmp } : {}), ...(modules.view === "names" ? { SHAREDNET_TURN: String(seat.turns) } : {}) } } : {}),
         through: wake?.through ?? input.goalSequence,
         onLine: (line) => {
           reader.line(line);
@@ -1564,6 +1570,9 @@ export async function runGoal(
       if (boardView) {
         await follow();
         parts.push(boardView.digest(seat.name, passed));
+      } else if (namesView) {
+        await follow();
+        parts.push(namesView.digest(seat.name, passed));
       } else if (view) {
         await follow();
         parts.push(view.digest(seat.name));
@@ -1611,7 +1620,11 @@ export async function runGoal(
     const aliases = live ? (await exec(null, ["sh", "-c", WORKSPACE_ALIASES])).stdout.split("\n").filter((name) => name.startsWith("/")) : [];
     const viewOptions = { now: () => dependencies.now().getTime(), isClaim, ...(board ? { stands: (name: string) => board.stands(name) } : {}), roster: modules.roster ?? "names", workspaces: [CONTAINER_WORKSPACE, ...aliases], ...(ownWorkspaces ? { ownCopies: true } : {}) };
     const boardView = !live ? null : modules.activityView === "own" ? new OwnView(records, viewOptions) : modules.activityView === "board" ? new BoardView(records, viewOptions) : null;
-    const view = boardView ?? (live ? new RunnerView(records, viewOptions) : null);
+    // --view names: the tree is the workspace's files as the run starts, listed once in the checks' container.
+    const namesView = live && modules.view === "names"
+      ? new NamesView(records, { ...viewOptions, files: (await exec(null, ["sh", "-c", LIST_TREE])).stdout.split("\n").filter(Boolean), effort: input.codexModel?.reasoningEffort ?? null })
+      : null;
+    const view = boardView ?? namesView ?? (live ? new RunnerView(records, viewOptions) : null);
     // Who rests is the routing's choice; the view only changes what a seat is shown. A seat whose claim stands rests until
     // named. Under board routing, one that holds or helps an item works on though its claim stands, and one that holds and
     // helps nothing rests while no open item is left over for it.
@@ -1696,7 +1709,16 @@ export async function runGoal(
           if (board) idleSince = dependencies.now().getTime();
         });
         if (cut) cutShort.add(seat.name);
-        if (seatWorkspaces && !ended) await merged(seat, await seatWorkspaces.give(seat.name, seat.turns), true);
+        if (seatWorkspaces && !ended) {
+          const merge = await seatWorkspaces.give(seat.name, seat.turns);
+          await merged(seat, merge, true);
+          // --view names: a merge changed paths under the names others are on, and they are told so by name.
+          if (namesView && merge.outcome === "merged") {
+            await follow();
+            const on = namesView.onPaths(merge.files, seat.name);
+            if (on.length) await runnerSays(`${on.map((name) => `@${name}`).join(" ")} ${seat.name}'s turn ${merge.turn} was merged into the team's workspace: ${merge.files.slice(0, 6).join(", ")}${merge.files.length > 6 ? ` and ${merge.files.length - 6} more` : ""}.`, `${seat.name}'s merge`);
+          }
+        }
         // A wake is acknowledged when its turn has happened: a failed turn keeps it, with its prompt, for the next try.
         if (!failed && wake?.wake_id) await exec(seat, ["sharednet", "ack", wake.wake_id, "--json"]);
         if (taken) {
@@ -1744,13 +1766,16 @@ export async function runGoal(
             continue;
           }
           if (raw.fired.includes("closed")) return;
-          wake = reachable(routeWake(raw, seat, records, messageRouting, boardView ? (message) => (messageRouting === "view" ? boardView.touches(seat.name, message) : boardView.concerns(seat.name, message)) : undefined), seat, records, modules.topology);
-          if (boardActsAreState) wake = withoutTaskActs(wake);
+          // The names view routes by who is on what: it reads the Room's log up to now first.
+          if (namesView) await follow();
+          wake = reachable(routeWake(raw, seat, records, messageRouting, namesView ? (message) => namesView.touches(seat.name, message) : boardView ? (message) => (messageRouting === "view" ? boardView.touches(seat.name, message) : boardView.concerns(seat.name, message)) : undefined), seat, records, modules.topology);
+          // Under the names view an act on a name reaches those on it, as a post does.
+          if (boardActsAreState && !namesView) wake = withoutTaskActs(wake);
           if (rests(seat.name)) {
             const named = wake.messages.filter((message) => mentions(message.content, { memberId: seat.member_id ?? "", name: seat.name }));
             heldFrom ??= raw.from;
             heldSaid += raw.messages.length - named.length;
-            if (boardView) passed.push(...wake.messages.filter((message) => !named.includes(message) && !isTaskMessage(message.content)), ...unreached(raw, wake));
+            if (boardView || namesView) passed.push(...wake.messages.filter((message) => !named.includes(message) && !isTaskMessage(message.content)), ...unreached(raw, wake));
             await appendFile(join(input.out, "routing.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), seat: seat.name, wake_id: raw.wake_id, from: raw.from, through: raw.through, delivered: named.map((message) => message.sequence), model_wake: named.length > 0, claim_stands: board?.stands(seat.name) ?? false })}\n`);
             if (named.length > 0) {
               wake = { ...wake, from: heldFrom, messages: named };
@@ -1766,7 +1791,7 @@ export async function runGoal(
           // Counted as in a turn before anything awaits: the next seat whose rest ends sees one open item fewer.
           if (goes) boardView?.wakes(seat.name);
           unrouted += raw.messages.length - delivered.length;
-          if (boardView) passed.push(...unreached(raw, wake));
+          if (boardView || namesView) passed.push(...unreached(raw, wake));
           if (messageRouting !== "broadcast" || boardActsAreState || modules.topology.kind !== "all") await appendFile(join(input.out, "routing.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), seat: seat.name, wake_id: raw.wake_id, from: raw.from, through: raw.through, delivered, skipped: raw.messages.filter(m => !delivered.includes(m.sequence)).map(m => m.sequence), model_wake: delivered.length > 0 || rested, ...(rested ? { rested: true } : {}) })}\n`);
           if (goes) break;
           if (raw.wake_id) await exec(seat, ["sharednet", "ack", raw.wake_id, "--json"]);
@@ -1775,7 +1800,9 @@ export async function runGoal(
         const resting = heldFrom !== null && (board?.stands(seat.name) ?? false) ? [restingNote(heldSaid)] : [];
         const context = await wakeContext(seat, wake, passed);
         // The board view's wake starts with the board; the posts handed to the seat follow it.
-        const told = [loop === "self" && wake.messages.length === 0 ? restPrompt(wake, unrouted) : wakePrompt(wake, turnPolicy), ...resting];
+        // The names view shows an act as what it did, not as its marker.
+        const shown = namesView ? { ...wake, messages: wake.messages.map((message) => ({ ...message, content: actLine(message.content) })) } : wake;
+        const told = [loop === "self" && wake.messages.length === 0 ? restPrompt(wake, unrouted) : wakePrompt(shown, turnPolicy), ...resting];
         prompt = (boardView ? [...context, ...told] : [...told, ...context]).join("\n\n");
       }
     };
@@ -1793,18 +1820,21 @@ export async function runGoal(
       let written = "";
       while (view && live && !ended) {
         await follow();
-        if (boardView) {
-          const { at: _at, ...state } = boardView.json();
+        // --view names: each seat on no name is offered one, by name, in the runner's own line.
+        if (namesView) for (const offer of namesView.offer()) await runnerSays(offer.text, `the offer to ${offer.seat}`);
+        const kept = boardView ?? namesView;
+        if (kept) {
+          const { at: _at, ...state } = kept.json();
           // Written whole and then renamed into place: a seat's `sharednet` never reads half a board.
           if (JSON.stringify(state) !== written) {
             written = JSON.stringify(state);
-            for (const [name, text] of [["board.json", JSON.stringify(boardView.json())], ["board.md", boardView.table()]] as const) {
+            for (const [name, text] of [["board.json", JSON.stringify(kept.json())], ["board.md", kept.table()]] as const) {
               await writeFile(join(live, `${name}.tmp`), text);
               await rename(join(live, `${name}.tmp`), join(live, name));
             }
           }
         } else await writeFile(join(live, "activity.md"), view.table());
-        const every = boardView ? BOARD_VIEW_EVERY_MS : RUNNER_VIEW_EVERY_MS;
+        const every = boardView || namesView ? BOARD_VIEW_EVERY_MS : RUNNER_VIEW_EVERY_MS;
         for (let waited = 0; waited < every && !ended; waited += 5_000) await sleep(Math.min(5_000, every - waited));
       }
     };
@@ -1846,6 +1876,8 @@ export async function runGoal(
       // A last turn that ended by itself is merged like any other; one the end cut short is half done, and is only kept.
       // Then each seat's last state is kept as refs/seats/<seat>.
       for (const seat of records) await merged(seat, cutShort.has(seat.name) ? await seatWorkspaces.keep(seat.name, seat.turns) : await seatWorkspaces.give(seat.name, seat.turns), false);
+      // --hand-in-check: main is handed in at the last merge after which the command passes.
+      if (ownWorkspaces?.handInCheck) await appendFile(join(input.out, "merges.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), ...(await seatWorkspaces.handIn(ownWorkspaces.handInCheck)) })}\n`);
       await seatWorkspaces.finish(records.map((seat) => seat.name));
       layersKept = true;
       await docker(["stop", "--time", "5", checks]);
