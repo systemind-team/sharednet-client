@@ -108,6 +108,8 @@ export interface RunnerViewOptions {
   roster?: Roster;
   /** The workspace and every other name the seats' containers give it. */
   workspaces?: readonly string[];
+  /** Each seat writes in its own copy (`--workspaces own`): a write is the writer's alone until its turn merges. */
+  ownCopies?: boolean;
 }
 
 /** What the runner saw each seat do, kept from the seats' streams and the Room's log. */

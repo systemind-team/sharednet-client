@@ -1602,7 +1602,7 @@ export async function runGoal(
     const isClaim = (content: string) => saidTriggers.some((trigger) => saidIn(content, trigger));
     // Asked once, of the checks' container (the seats' image): the other names the workspace goes by.
     const aliases = live ? (await exec(null, ["sh", "-c", WORKSPACE_ALIASES])).stdout.split("\n").filter((name) => name.startsWith("/")) : [];
-    const viewOptions = { now: () => dependencies.now().getTime(), isClaim, ...(board ? { stands: (name: string) => board.stands(name) } : {}), roster: modules.roster ?? "names", workspaces: [CONTAINER_WORKSPACE, ...aliases] };
+    const viewOptions = { now: () => dependencies.now().getTime(), isClaim, ...(board ? { stands: (name: string) => board.stands(name) } : {}), roster: modules.roster ?? "names", workspaces: [CONTAINER_WORKSPACE, ...aliases], ...(ownWorkspaces ? { ownCopies: true } : {}) };
     const boardView = !live ? null : modules.activityView === "own" ? new OwnView(records, viewOptions) : modules.activityView === "board" ? new BoardView(records, viewOptions) : null;
     const view = boardView ?? (live ? new RunnerView(records, viewOptions) : null);
     // Who rests is the routing's choice; the view only changes what a seat is shown. A seat whose claim stands rests until

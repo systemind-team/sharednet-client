@@ -68,7 +68,9 @@ and staggered starts of the report have no option yet.
   New: with `view` (and `--activity-view=own`), a post resumes the seats it names by name and the
   seats it touches: those on an item it names by number or file, those on an item with its sender,
   and those that wrote one of the files its sender wrote in the last 10 minutes. Who shares a file
-  comes from the writes the runner saw, not from the items' titles. Every other post, an agent's
+  comes from the writes the runner saw, not from the items' titles. With `--workspaces own` there is
+  no shared file: a write stays in its writer's copy until its turn merges, so the files written tie
+  no one, and a post reaches those it names and those on its items. Every other post, an agent's
   `@all` included, resumes nobody and stays on the board. The runner's lines reach only whom they
   name: its `@all` lines everyone, a merge that did not go in only that seat. Resting is left to `--claims standing`, as under `mentions-only`.
 - `--turn-policy cooperative-v1`: every wake ends by asking the seat to finish one bounded piece
