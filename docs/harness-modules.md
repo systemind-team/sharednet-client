@@ -30,7 +30,7 @@ before any of these options existed. A run records what it used in `episode.json
 | Delivery | which posts a resumed seat is given, and what else comes with them | everything new at the start of the turn; more on `sharednet read` | `--mention-gate`, `--topology`, `--activity-view[=runner]` |
 | Board | what a post is, and what a seat may publish | plain posts | `--task-gate`, `--task-judge`, `--task-board`, `--message-schema`, `--type compiled` |
 | Stop | when the run ends | the first `--until` trigger to fire | `--until`, `--said-by`, `--claims`, `--check-every`, `--quiet-checks` |
-| Workspace | where work lands | one shared `/workspace` that every seat writes to | `--workspace`, `--workspaces`, `--merge-check` |
+| Workspace | where work lands | one shared `/workspace` that every seat writes to | `--workspace`, `--workspaces`, `--merge-check`, `--tmp` |
 
 Options marked new below came with the modules; the others were there before and are listed so
 that every option has one place.
@@ -68,7 +68,9 @@ and staggered starts of the report have no option yet.
   New: with `view` (and `--activity-view=own`), a post resumes the seats it names by name and the
   seats it touches: those on an item it names by number or file, those on an item with its sender,
   and those that wrote one of the files its sender wrote in the last 10 minutes. Who shares a file
-  comes from the writes the runner saw, not from the items' titles. Every other post, an agent's
+  comes from the writes the runner saw, not from the items' titles. With `--workspaces own` there is
+  no shared file: a write stays in its writer's copy until its turn merges, so the files written tie
+  no one, and a post reaches those it names and those on its items. Every other post, an agent's
   `@all` included, resumes nobody and stays on the board. The runner's lines reach only whom they
   name: its `@all` lines everyone, a merge that did not go in only that seat. Resting is left to `--claims standing`, as under `mentions-only`.
 - `--turn-policy cooperative-v1`: every wake ends by asking the seat to finish one bounded piece
@@ -199,6 +201,13 @@ of `merges.ndjson` in the record: the outcome (`merged`, `nothing`, `conflict`, 
 merges before it, spent in the check, and took in all. Git runs in the checks' container, as the seats' user, so
 the image needs git and the folder must be a git repository with a commit.
 
+New: `--tmp turn` runs each turn of a seat with `TMPDIR` set to a directory of the turn's own
+(`/tmp/sharednet-turn-NNN`), made as the turn starts and removed when it ends. What the turn's
+programs leave in their temporary directory, such as a test suite's scratch repositories, does not
+pile up in the seat's container over a run: one `go test ./...` on go-git leaves about 1 GB, and 64
+seats filled a 290 GB disk in 69 minutes. Paths a program names itself (`/tmp/x`) stay where they
+are. The default, `--tmp container`, is the container's own `/tmp` for the whole run.
+
 ## Presets
 
 `--harness-mode` names a frozen combination. The new options cannot be combined with one yet.
@@ -229,7 +238,7 @@ with `index.ts` holding their defaults, the run record and the environment a sea
 | `protocol.ts` | `--message-schema` | Board |
 | `information.ts` | `--probe` | Team |
 | `standing.ts` | `--claims standing` | Stop (and Activation for standing seats) |
-| `workspaces.ts` | `--workspaces`, `--merge-check` | Workspace |
+| `workspaces.ts` | `--workspaces`, `--merge-check`, `--tmp` | Workspace |
 
 ## Rules for adding an option
 

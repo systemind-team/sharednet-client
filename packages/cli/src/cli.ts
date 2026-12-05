@@ -19,7 +19,7 @@ import { isDefaultModules, type HarnessModules } from "./modules/index.ts";
 import { parseProbe } from "./modules/information.ts";
 import { parseMessageSchema } from "./modules/protocol.ts";
 import { keepsBoard, parseActivityView, parseTaskBoard, parseTaskJudge } from "./modules/state.ts";
-import { parseWorkspaces } from "./modules/workspaces.ts";
+import { parseTempFiles, parseWorkspaces } from "./modules/workspaces.ts";
 import { parseRoster } from "./modules/team.ts";
 import { parseClaims } from "./modules/standing.ts";
 import { parseTopology } from "./modules/topology.ts";
@@ -165,6 +165,7 @@ const optionValueNames = new Set([
   "probe-every",
   "workspaces",
   "merge-check",
+  "tmp",
   "disallow-tools",
   "resume-from",
   "earlier-rooms",
@@ -708,6 +709,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
     messageSchema: parseMessageSchema(option(parsed, "message-schema")),
     probe: parseProbe(option(parsed, "probe"), parsed.options.has("probe-every") ? parseDuration(option(parsed, "probe-every"), "--probe-every") : undefined),
     workspaces: parseWorkspaces(option(parsed, "workspaces"), option(parsed, "merge-check")),
+    tmp: parseTempFiles(option(parsed, "tmp")),
   };
   if (!isDefaultModules(modules) && namedMode !== undefined) {
     throw localError("invalid_arguments", "--harness-mode fixes a frozen treatment; the module options are not part of one yet.");
@@ -722,7 +724,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   if (parsed.positionals.length !== 1) {
     throw localError(
       "invalid_arguments",
-      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model] [--agent claude-code[:model]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing]] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board|view] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board|own]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--workspaces shared|own [--merge-check <command>]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
+      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model] [--agent claude-code[:model]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing]] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board|view] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board|own]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--workspaces shared|own [--merge-check <command>]] [--tmp container|turn] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
     );
   }
   const agents = parseAgents(parsed.repeated.get("agent") ?? []);

@@ -246,6 +246,24 @@ describe("--message-routing view", () => {
     expect(view.touches("codex-1", post("codex-2", "anything at all"))).toBe(true);
   });
 
+  it("with own copies, ties no one by the files they write: a write is the writer's own until its turn merges", () => {
+    const view = new OwnView(team(4), { now: () => Date.parse(AT), isClaim: (text) => /^DONE\b/.test(text), workspaces: ["/workspace"], ownCopies: true });
+    for (const seat of ["codex-1", "codex-2", "codex-3", "codex-4"]) { view.turn(seat, true); view.turn(seat, false); }
+    view.room(act("codex-1", "claim", "Parser"));
+    view.harness("codex-1", write("/workspace/src/parser.ts"));
+    view.room(act("codex-2", "claim", "Parser"));
+    view.harness("codex-3", write("/workspace/src/parser.ts"));
+    view.harness("codex-4", write("/workspace/src/parser.ts"));
+    // The item still ties: its number, its files, the people on it.
+    expect(view.touches("codex-1", post("codex-2", "anything at all"))).toBe(true);
+    expect(view.touches("codex-1", post("codex-3", "src/parser.ts:12 breaks"))).toBe(true);
+    expect(view.touches("codex-1", post("codex-4", "T1 is red"))).toBe(true);
+    // Writing the same file in two copies does not.
+    expect(view.touches("codex-1", post("codex-3", "anything at all"))).toBe(false);
+    expect(view.touches("codex-3", post("codex-4", "anything at all"))).toBe(false);
+    expect(view.touches("codex-4", post("codex-1", "anything at all"))).toBe(false);
+  });
+
   it("hands a seat what names it and what touches it; an agent's @all as any other post, the runner's lines to whom they name", () => {
     const seats = team(3);
     const wake: WakeShape = { wake_id: "wk", fired: ["message"], from: 1, through: 5, events: [], messages: [

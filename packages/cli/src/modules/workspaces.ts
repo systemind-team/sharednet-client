@@ -35,6 +35,23 @@ export function parseWorkspaces(kind: string | undefined, mergeCheck: string | u
   return kind === "own" ? { kind, mergeCheck: mergeCheck ?? null } : SHARED_WORKSPACES;
 }
 
+/**
+ * Where a seat's programs keep their temporary files (`--tmp`). `container`: the container's own /tmp, for the whole run, as
+ * before. `turn`: each turn runs with TMPDIR set to a directory of its own, removed when the turn ends, so what the turn's
+ * programs leave there (a test suite's scratch repositories, a build's files) does not pile up over a run: one `go test ./...`
+ * on go-git leaves about 1 GB in /tmp, and 64 seats filled a 290 GB disk in 69 minutes (go-git-IR64-1205-0500). Paths a
+ * program names itself (/tmp/x) are not moved.
+ */
+export type TempFiles = "container" | "turn";
+
+export function parseTempFiles(value: string | undefined): TempFiles {
+  if (value !== undefined && value !== "container" && value !== "turn") throw localError("invalid_arguments", "--tmp must be container or turn.");
+  return value ?? "container";
+}
+
+/** A turn's own temporary directory under `--tmp turn`: its TMPDIR. */
+export const turnTempDir = (turn: number) => `/tmp/sharednet-turn-${String(turn).padStart(3, "0")}`;
+
 /** What the opening says, so a seat knows where its changes go and when the others' come in. */
 export function workspacesRule(workspaces: Workspaces): string | null {
   if (workspaces.kind !== "own") return null;
