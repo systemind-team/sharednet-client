@@ -9,7 +9,7 @@ import { ACTIVITY_HELP, TASK_BOARD_HELP, TASK_JUDGE_HELP, keepsBoard, renderActi
 import { ClaimBoard, QUIET_MS, restingNote, standingRule, type Claims } from "./modules/standing.ts";
 import { seatLabel } from "./modules/team.ts";
 import { reachable, topologyHelp } from "./modules/topology.ts";
-import { SeatWorkspaces, workspacesRule, type Merge } from "./modules/workspaces.ts";
+import { SeatWorkspaces, turnTempDir, workspacesRule, type Merge } from "./modules/workspaces.ts";
 import { TASK_HELP, MENTION_HELP, TASK_PROFILE, TASK_HOOK, TASK_HOOK_SETTINGS } from "./task-guard.ts";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -1264,7 +1264,7 @@ export async function runGoal(
     return seat.tokens - before;
   };
   const spend = () => records.reduce((sum, record) => sum + record.tokens, 0);
-  const exec = (seat: SeatRecord | null, command: readonly string[], options: { input?: string; env?: Record<string, string>; onLine?: (line: string) => void; through?: number } = {}) => {
+  const exec = (seat: SeatRecord | null, command: readonly string[], options: { input?: string; env?: Record<string, string>; set?: Record<string, string>; onLine?: (line: string) => void; through?: number } = {}) => {
     const home = seat ? `${CONTAINER_HOMES}/${seat.name}` : null;
     const controls = seat?.member_id && home ? controlPaths({ HOME: home }, { base_url: seatBase, room_id: input.roomId, member_id: seat.member_id }) : null;
     const environment = [
@@ -1292,6 +1292,7 @@ export async function runGoal(
           : ["-e", "OPENAI_API_KEY"]
         : []),
       ...Object.keys(options.env ?? {}).flatMap((name) => ["-e", name]),
+      ...Object.entries(options.set ?? {}).flatMap(([name, value]) => ["-e", `${name}=${value}`]),
     ];
     return docker(["exec", ...(options.input === undefined ? [] : ["--interactive"]), "--user", user, "--workdir", CONTAINER_WORKSPACE, ...environment, seat ? containerName(input.roomId, seat.name) : checks, ...command], options);
   };
@@ -1493,9 +1494,13 @@ export async function runGoal(
       let writes = Promise.resolve();
       const command = turnCommand(seat, seat.session_id, input.webSearch ?? "live", turnLimitSeconds, codexBase, input.codexModel ?? {}, input.disallowedTools ?? []);
       if (input.taskGate && seat.driver === "claude-code") command.push("--settings", TASK_HOOK_SETTINGS);
+      // --tmp turn: the turn's programs keep their temporary files in a directory of the turn's own, removed when it ends.
+      const tmp = modules.tmp === "turn" ? turnTempDir(seat.turns) : null;
+      if (tmp) await exec(seat, ["mkdir", "-p", tmp]);
       if (view) void feed(() => view.turn(seat.name, true));
       const result = await exec(seat, command, {
         input: prompt,
+        ...(tmp ? { set: { TMPDIR: tmp } } : {}),
         through: wake?.through ?? input.goalSequence,
         onLine: (line) => {
           reader.line(line);
@@ -1505,6 +1510,8 @@ export async function runGoal(
         },
       });
       await writes;
+      // Not waited for: a turn's leftovers can take a while to delete, and the next turn has a directory of its own.
+      if (tmp) void exec(seat, ["rm", "-rf", tmp]);
       if (view) void feed(() => view.turn(seat.name, false));
       if (result.stderr.trim()) await writeFile(join(directory, `turn-${number}.stderr.txt`), result.stderr);
       const reading = reader.reading;

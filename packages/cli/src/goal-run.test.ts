@@ -11,6 +11,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import type { ApiClient } from "./api-client.ts";
 import { resolveGoalRunHarnessMode } from "./harness-modes.ts";
+import { DEFAULT_MODULES } from "./modules/index.ts";
+import { parseTempFiles } from "./modules/workspaces.ts";
 import {
   AGENT_DOCKERFILE,
   DEFAULT_IMAGE,
@@ -1476,6 +1478,51 @@ describe("seats in their own loops (--loop self)", () => {
 });
 
 describe("module slots in a run", () => {
+  it("--tmp turn: runs each turn with a TMPDIR of its own, made before the turn and removed after it", async () => {
+    const out = await temporary();
+    const plan: RunPlan = { image: DEFAULT_IMAGE, agents: parseAgents(["claude-code"]), workspace: out, cli: { root: "/opt/cli", entry: "src/main.ts" }, codexAuth: null, claudeAuth: "ANTHROPIC_API_KEY" };
+    let waits = 0;
+    const { docker, calls } = fakeDocker((_call, command) => {
+      if (command[0] === "sharednet" && command[1] === "join") return { stdout: JSON.stringify({ member_id: "i_ClaudeOne01" }) };
+      if (command[0] === "sharednet" && command[1] === "wait") {
+        waits += 1;
+        if (waits === 1) return { stdout: JSON.stringify({ wake_id: "wk_one", fired: ["message"], from: 1, through: 2, events: [], messages: [{ sequence: 2, content: "@all more", sender: { member_id: "i_Owner", name: "Yu" } }] }) };
+        return { stdout: JSON.stringify({ wake_id: null, fired: ["closed"], from: 2, through: 2, events: [{ kind: "closed" }], messages: [] }) };
+      }
+      return {};
+    });
+    const goal = { message_id: "msg_goal000001", sequence: 1, until: ["after 2h"], started_at: "2026-10-05T12:00:00.000Z", ended_by: null };
+    let tick = Date.parse("2026-10-05T12:00:00.000Z");
+    const client = {
+      async request(method: string, path: string, _token: string, body?: unknown) {
+        if (method === "GET" && path === `/rooms/${ROOM}`) {
+          const over = calls.filter(call => call.args.includes("claude")).length >= 2;
+          return { room: { id: ROOM, state: over ? "closed" : "open", goal: over ? { ...goal, ended_by: { trigger: "after 2h", at: new Date(tick).toISOString() } } : goal }, memberships: [] };
+        }
+        if (method === "POST" && path === `/rooms/${ROOM}/close`) return { room: { state: "closed", goal: { ...goal, ended_by: { ...(body as object), at: new Date(tick).toISOString() } } } };
+        return { items: [] };
+      },
+    } as unknown as ApiClient;
+    await runGoal(
+      client, "sni_owner-seat", OWNER_KEY,
+      { plan, roomId: ROOM, inviteToken: INVITE, goal: "g", goalSequence: 1, until: goal.until, baseUrl: "https://www.sharednet.ai", out, checkEveryMs: 60_000, quietChecks: true, messageRouting: "mentions", modules: { ...DEFAULT_MODULES, tmp: "turn" } },
+      { docker, now: () => new Date((tick += 1_000)), sleep: async () => undefined },
+    );
+    const seat = containerName(ROOM, "claude-code-1");
+    const steps = calls.filter(call => call.args[0] === "exec" && call.args.includes(seat)).map(call => {
+      const command = call.args.slice(call.args.indexOf(seat) + 1);
+      if (command[0] === "claude") return `turn ${call.args.find(arg => arg.startsWith("TMPDIR=")) ?? "without TMPDIR"}`;
+      return command[0] === "mkdir" || command[0] === "rm" ? command.join(" ") : null;
+    }).filter(step => step !== null);
+    expect(steps).toEqual([
+      "mkdir -p /tmp/sharednet-turn-001", "turn TMPDIR=/tmp/sharednet-turn-001", "rm -rf /tmp/sharednet-turn-001",
+      "mkdir -p /tmp/sharednet-turn-002", "turn TMPDIR=/tmp/sharednet-turn-002", "rm -rf /tmp/sharednet-turn-002",
+    ]);
+    expect(JSON.parse(await readFile(join(out, "episode.json"), "utf8")).modules.tmp).toBe("turn");
+    expect(() => parseTempFiles("tmpfs")).toThrow("--tmp must be container or turn.");
+    expect(parseTempFiles(undefined)).toBe("container");
+  });
+
   it("filters wakes by island, adds requests and the activity view, posts a probe, and records the modules", async () => {
     const out = await temporary();
     const workspace = await temporary();
