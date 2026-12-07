@@ -61,7 +61,9 @@ and staggered starts of the report have no option yet.
   changed and no earlier one did, so a file more than one changed keeps the first one's version. With `--start-check`, a
   result whose files leave the command failing is left out of the tree and stays a branch. The opening says which results
   are in, which files more than one changed and the branch names; each result's outcome is in `start.json`. A fresh shared
-  workspace only (not with `--workspaces own` or `--resume-from`). For Start; it also sets where Workspace begins.
+  workspace only (not with `--workspaces own`). With `--resume-from`, the seats taken up are told the same in their first
+  message: a merge of two teams is `--start-from` their two results with `--resume-from` some seats of each (goal-mode.md).
+  For Start; it also sets where Workspace begins.
 
 ### Activation
 

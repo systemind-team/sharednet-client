@@ -964,6 +964,8 @@ export interface SeatRecord {
   tokens: number;
   usage: Usage;
   health: SeatHealth;
+  /** The folder its home is in, when it is not its name: a seat taken up under another name keeps the one its session was made in. */
+  home?: string;
 }
 
 export interface GoalRunInput {
@@ -1136,7 +1138,8 @@ export async function runGoal(
     // The earlier Room has ended and these seats hold new seats in a new one: what was said there is kept as a file to search.
     const file = earlierRoomFile(input.resume.source.roomId);
     try {
-      const said = earlierRoomMarkdown(input.resume.source.roomId, await readFile(join(input.resume.source.record, "room.ndjson"), "utf8"));
+      const rooms = input.resume.source.rooms ?? [{ record: input.resume.source.record, roomId: input.resume.source.roomId }];
+      const said = (await Promise.all(rooms.map(async (room) => earlierRoomMarkdown(room.roomId, await readFile(join(room.record, "room.ndjson"), "utf8"))))).join("\n");
       await mkdir(join(plan.workspace, dirname(file)), { recursive: true });
       await writeFile(join(plan.workspace, file), said);
       // The Agents' user is the image's, not this machine's: readable whatever this process's umask is.
@@ -1252,7 +1255,9 @@ export async function runGoal(
     tokens: 0,
     usage: { input: 0, cached: 0, output: 0 },
     health: { failures: {}, failed_waits: 0, longest_failed_streak: 0, down_s: 0, undeclared_tools: {} },
+    ...(resume?.seats.get(agent.name) && resume.seats.get(agent.name)!.homeName !== agent.name ? { home: resume.seats.get(agent.name)!.homeName } : {}),
   }));
+  const homeOf = (seat: SeatRecord) => `${CONTAINER_HOMES}/${seat.home ?? seat.name}`;
   /** A seat's usage: Codex reports the session's running total, Claude Code each run's own. */
   const account = (seat: SeatRecord, usage: Usage | null, sessionTotal: boolean) => {
     if (!usage) return 0;
@@ -1267,7 +1272,7 @@ export async function runGoal(
   };
   const spend = () => records.reduce((sum, record) => sum + record.tokens, 0);
   const exec = (seat: SeatRecord | null, command: readonly string[], options: { input?: string; env?: Record<string, string>; set?: Record<string, string>; onLine?: (line: string) => void; through?: number } = {}) => {
-    const home = seat ? `${CONTAINER_HOMES}/${seat.name}` : null;
+    const home = seat ? homeOf(seat) : null;
     const controls = seat?.member_id && home ? controlPaths({ HOME: home }, { base_url: seatBase, room_id: input.roomId, member_id: seat.member_id }) : null;
     const environment = [
       ...(home ? ["-e", `HOME=${home}`] : []),
@@ -1428,7 +1433,7 @@ export async function runGoal(
           if (hook.code !== 0) throw localError("container_failed", "Could not install the Claude task hook.");
         }
       }
-      const home = `${CONTAINER_HOMES}/${seat.name}`;
+      const home = homeOf(seat);
       const taken = resume?.seats.get(seat.name);
       if (taken) {
         // The seat's home as its earlier run left it: its sessions, its harness's settings, skills and MCP servers,
@@ -1674,6 +1679,7 @@ export async function runGoal(
             goal: input.goal, goalSequence: input.goalSequence, until: input.until, today: dependencies.now().toISOString().slice(0, 10),
             rules: controls === input.resume.source.controls ? null : roomRules({ seat, seats: records, mentionGate: input.mentionGate, taskGate: input.taskGate, messageRouting, turnPolicy, modules, ...selfLoop }),
             ...sameSeat,
+            start: started,
           });
           seat.session_id = taken.sessionId;
           resumeRecord.seats[seat.name] = { resumed: true, session_id: taken.sessionId, baseline: taken.baseline, prompt_sha256: sha256(again) };
@@ -1872,7 +1878,7 @@ export async function runGoal(
       const target = join(input.out, "agents", seat.name, "home");
       await mkdir(dirname(target), { recursive: true });
       await rm(target, { recursive: true, force: true });
-      const copied = await docker(["cp", `${containerName(input.roomId, seat.name)}:${CONTAINER_HOMES}/${seat.name}`, target]);
+      const copied = await docker(["cp", `${containerName(input.roomId, seat.name)}:${homeOf(seat)}`, target]);
       if (copied.code !== 0) log(`goal: ${seat.name}'s home could not be copied out: ${copied.stderr.trim()}\n`);
       await scrubHome(target);
       // The record's numbers come from the session's own file when there is one: it saw every turn, a cut one included.

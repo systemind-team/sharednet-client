@@ -340,6 +340,16 @@ remember its files where they left them.
   the reason (`new_seat`, `other_harness`, `no_session`, `no_home`, `no_session_file`,
   `home_not_restored`, `harness_refused`, `ended_first`).
 
+### Seats from several records (`--resume-from <record>:<seat>,…`)
+
+Give `--resume-from` once per record, each with the seats it gives: this run's seats, in the order of `--agent`, take
+those seats up in the order listed, record after record. `--resume-from runs/D:codex-1,codex-3 --resume-from
+runs/E:codex-1,codex-3` with four `--agent`s makes codex-1 and codex-2 team D's codex-1 and codex-3, and codex-3 and
+codex-4 team E's; each gets its own home and resumes its own session. The Room is new (`--room` is refused), what was said
+in every earlier Room is in the one `earlier-rooms/earlier-room.md`, and the Room's rules are stated again unless every
+record's were this run's. With `--start-from` the workspace is the teams' results put together, and each seat taken up is
+told so after the goal: two finished teams merged, with half of each carrying on.
+
 A run without `--resume-from` is unchanged, byte for byte: `goal-run-unchanged.test.ts` holds
 whole runs to hashes taken before the option existed. The option is refused with
 `--harness-mode` (a frozen treatment starts fresh sessions) and with compiled Rooms.

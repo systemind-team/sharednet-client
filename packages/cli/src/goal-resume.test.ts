@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ApiClient } from "./api-client.ts";
-import { earlierRoomMarkdown, newcomerNote, planResume, readResumeSource, resumePrompt, roomControls, usageSince } from "./goal-resume.ts";
+import { earlierRoomMarkdown, joinRecords, newcomerNote, planResume, readResumeSource, resumePrompt, roomControls, usageSince } from "./goal-resume.ts";
 import { runCli, sayNextGoal } from "./cli.ts";
 import { CliError } from "./errors.ts";
 import { handleRequest } from "./server/handler.ts";
@@ -117,7 +117,7 @@ describe("the record a run resumes from", () => {
     const plan = await planResume(source, parseAgents(["codex", "codex", "codex", "codex", "claude-code:opus"]), codexSessionUsage);
     // Same name and same harness: taken up again, even with another model. The baseline is the session file's own total.
     expect([...plan.seats.keys()]).toEqual(["codex-1", "claude-code-1"]);
-    expect(plan.seats.get("codex-1")).toEqual({ sessionId: CODEX_SESSION, home: join(source.record, "agents", "codex-1", "home"), baseline: { input: 1_901, cached: 9_088, output: 5 } });
+    expect(plan.seats.get("codex-1")).toEqual({ sessionId: CODEX_SESSION, home: join(source.record, "agents", "codex-1", "home"), homeName: "codex-1", baseline: { input: 1_901, cached: 9_088, output: 5 } });
     expect(plan.seats.get("claude-code-1")!.baseline).toEqual({ input: 0, cached: 0, output: 0 });
     expect(Object.fromEntries(plan.fresh)).toEqual({ "codex-2": "no_session_file", "codex-3": "no_session", "codex-4": "new_seat" });
     // The same name under another harness is another agent.
@@ -126,6 +126,27 @@ describe("the record a run resumes from", () => {
     // A record whose homes were removed resumes nobody.
     await rm(join(source.record, "agents"), { recursive: true });
     expect(Object.fromEntries((await planResume(source, parseAgents(["codex", "claude-code"]), codexSessionUsage)).fresh)).toEqual({ "codex-1": "no_home", "claude-code-1": "no_home" });
+  });
+
+  it("takes up seats listed from several records, in order, under this run's names, each with its own home", async () => {
+    const [a, b] = [await readResumeSource(await earlierRecord()), await readResumeSource(await earlierRecord({ room_id: "rom_OtherRoom9" }))];
+    const agents = parseAgents(["codex", "codex", "codex"]);
+    const joined = joinRecords([{ source: a, seats: ["codex-1"] }, { source: b, seats: ["codex-1", "codex-3"] }], agents);
+    const home = (record: string, seat: string) => join(record, "agents", seat, "home");
+    expect(joined.seats.map((seat) => [seat.name, seat.home])).toEqual([["codex-1", home(a.record, "codex-1")], ["codex-2", home(b.record, "codex-1")], ["codex-3", home(b.record, "codex-3")]]);
+    expect([joined.roomId, joined.rooms, joined.controls]).toEqual([null, [{ record: a.record, roomId: EARLIER_ROOM }, { record: b.record, roomId: "rom_OtherRoom9" }], a.controls]);
+    const plan = await planResume(joined, agents, codexSessionUsage);
+    expect([...plan.seats].map(([name, seat]) => [name, seat.home])).toEqual([["codex-1", home(a.record, "codex-1")], ["codex-2", home(b.record, "codex-1")]]);
+    expect(Object.fromEntries(plan.fresh)).toEqual({ "codex-3": "no_session" });
+    // Each keeps the folder its home was in, which Codex filed its session under: b's codex-1 is this run's codex-2.
+    expect([...plan.seats].map(([name, seat]) => [name, seat.homeName])).toEqual([["codex-1", "codex-1"], ["codex-2", "codex-1"]]);
+    // A record says so for a seat that was itself taken up under another name; a folder that is not a plain name is not taken.
+    const moved = await readResumeSource(await earlierRecord({ agents: [{ name: "codex-1", driver: "codex", session_id: CODEX_SESSION, home: "codex-7" }, { name: "codex-2", driver: "codex", session_id: CODEX_SESSION, home: "../codex-7" }] }));
+    expect(moved.seats.map((seat) => seat.homeName)).toEqual(["codex-7", "codex-2"]);
+    // Records whose Rooms worked differently: the Room's rules are said again to every seat taken up.
+    expect(joinRecords([{ source: a, seats: ["codex-1"] }, { source: { ...b, controls: "other" }, seats: ["codex-1"] }], agents).controls).toBe("");
+    expect(() => joinRecords([{ source: a, seats: ["codex-9"] }], agents)).toThrow(/has no seat codex-9/u);
+    expect(() => joinRecords([{ source: a, seats: ["codex-1", "codex-2"] }, { source: b, seats: ["codex-1", "codex-2"] }], agents)).toThrow(/lists 4 seats to take up; this run has 3/u);
   });
 
   it("takes a session's earlier total from what the earlier runs counted when its file holds none", async () => {
@@ -178,6 +199,11 @@ describe("what a resumed swarm is told", () => {
     today: "2026-11-20",
     rules: null,
   };
+
+  it("says where the workspace starts when the run put it together from earlier results (--start-from)", () => {
+    expect(resumePrompt({ ...base, start: "Where the workspace starts: D, E." })).toContain("<goal>\nSay the word you picked.\n</goal>\n\nWhere the workspace starts: D, E.\n\nWhat is different now:");
+    expect(resumePrompt({ ...base, start: null })).toBe(resumePrompt(base));
+  });
 
   it("gives a seat taken up again the new goal and what changed, not the opening over again", () => {
     const prompt = resumePrompt(base);
@@ -473,6 +499,21 @@ describe("a run that resumes a swarm", () => {
     await expect(stat(join(workspace, "earlier-rooms"))).rejects.toThrow();
   });
 
+  it("puts a seat taken up under another name in the folder its session was made in, and says so in the record", async () => {
+    const record = await earlierRecord();
+    // This run's codex-2 takes up the earlier codex-1 (and codex-1 the earlier codex-2, whose session file is gone).
+    const source = joinRecords([{ source: await readResumeSource(record), seats: ["codex-2", "codex-1"] }], parseAgents(["codex", "codex"]));
+    const { calls, harnessTurns, episode, out } = await resumedRun(record, { input: { resume: { source, earlierRooms: null } } });
+    const two = containerName(ROOM, "codex-2");
+    expect(calls.some((call) => call.args.join(" ") === `cp ${join(record, "agents", "codex-1", "home")}/. ${two}:/home/agents/codex-1`)).toBe(true);
+    const first = harnessTurns("codex-2")[0]!.args;
+    expect([first.at(-2), first.includes("HOME=/home/agents/codex-1"), first.includes("CODEX_HOME=/home/agents/codex-1/.codex")]).toEqual([CODEX_SESSION, true, true]);
+    expect(calls.some((call) => call.args[0] === "cp" && call.args[1] === `${two}:/home/agents/codex-1`)).toBe(true);
+    expect(episode.agents.map((seat: { name: string; home?: string }) => [seat.name, seat.home])).toEqual([["codex-1", undefined], ["codex-2", "codex-1"], ["codex-3", undefined], ["claude-code-1", undefined]]);
+    // Taken up again from this run's record, it is still in that folder.
+    expect((await readResumeSource(out)).seats.map((seat) => seat.homeName)).toEqual(["codex-1", "codex-1", "codex-3", "claude-code-1"]);
+  });
+
   it("tells a resumed seat the Room's rules again when the run's are not the earlier run's", async () => {
     const record = await earlierRecord();
     const { harnessTurns } = await resumedRun(record, { input: { messageRouting: "mentions-only" } });
@@ -698,6 +739,23 @@ describe("goal run --resume-from on the command line", () => {
       expect(outside.stderr).toContain("is not a file in the workspace");
     }
     for (const result of [notARecord, alone, frozen, compiled]) expect(result.requests).toBe(0);
+    // Seats from several records: each record with the seats it gives, and never into an earlier Room.
+    const records = { "TASK.md": "Do it.", "runs/a/episode.json": episode, "runs/b/episode.json": episode };
+    const mixed = await refused([...run, "--resume-from", "runs/a:codex-1", "--resume-from", "runs/b"], records);
+    expect(mixed.stderr).toContain("--resume-from is given once, or once per record with the seats it takes up");
+    const unknown = await refused([...run, "--resume-from", "runs/a:codex-1"], records);
+    expect(unknown.stderr).toContain("has no seat codex-1");
+    const seated = JSON.stringify({ room_id: EARLIER_ROOM, agents: [{ name: "codex-1", driver: "codex", session_id: null }] });
+    const room = await refused([...run, "--agent", "codex", "--room", "rom_AbCdEfGhIj", "--resume-from", "runs/a:codex-1", "--resume-from", "runs/b:codex-1"], { ...records, "runs/a/episode.json": seated, "runs/b/episode.json": seated });
+    expect(room.stderr).toContain("seats taken up from several records start in a new one");
+    const into = await refused([...run, "--agent", "codex", "--out", "runs/b", "--resume-from", "runs/a:codex-1", "--resume-from", "runs/b:codex-1"], { ...records, "runs/a/episode.json": seated, "runs/b/episode.json": seated });
+    expect(into.stderr).toContain("--out is where this run's record goes; it cannot be the record --resume-from reads.");
+    for (const result of [mixed, unknown, room, into]) expect(result.requests).toBe(0);
+    // A merge of two teams: their results put together, and seats of each taken up. No option refuses it.
+    const patch = join(await temporary(), "D.patch");
+    await writeFile(patch, "");
+    const merge = await refused([...run, "--agent", "codex", "--start-from", `D=${patch}`, "--resume-from", "runs/a:codex-1", "--resume-from", "runs/b:codex-1"], { ...records, "runs/a/episode.json": seated, "runs/b/episode.json": seated });
+    expect(merge.stderr).not.toContain("invalid_arguments");
   });
 
   it("refuses, before anything is sent, a --room that is not a Room id or does not go with the other options", async () => {
