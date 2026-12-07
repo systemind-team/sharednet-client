@@ -206,8 +206,8 @@ describe("goal run --start-from", () => {
       resume: { source, earlierRooms: null },
     }, { docker, now: () => new Date(AT), sleep: () => new Promise((resolve) => setImmediate(resolve)) });
 
-    // codex-1 is team D's codex-1 and codex-2 is team E's: each gets its own home and resumes its own session.
-    expect(copies).toEqual([`${join(a, "agents", "codex-1", "home")}/. ${containerName(ROOM, "codex-1")}:/home/agents/codex-1`, `${join(b, "agents", "codex-1", "home")}/. ${containerName(ROOM, "codex-2")}:/home/agents/codex-2`]);
+    // codex-1 is team D's codex-1 and codex-2 is team E's: each gets its own home, in the folder Codex filed its session under, and resumes it.
+    expect(copies).toEqual([`${join(a, "agents", "codex-1", "home")}/. ${containerName(ROOM, "codex-1")}:/home/agents/codex-1`, `${join(b, "agents", "codex-1", "home")}/. ${containerName(ROOM, "codex-2")}:/home/agents/codex-1`]);
     for (const [seat, session] of [["codex-1", "session-d1"], ["codex-2", "session-e1"]] as const) {
       const first = turns.get(seat)![0]!;
       expect(first.args.slice(first.args.indexOf("exec"), first.args.indexOf("exec") + 2)).toEqual(["exec", "resume"]);

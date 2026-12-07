@@ -117,7 +117,7 @@ describe("the record a run resumes from", () => {
     const plan = await planResume(source, parseAgents(["codex", "codex", "codex", "codex", "claude-code:opus"]), codexSessionUsage);
     // Same name and same harness: taken up again, even with another model. The baseline is the session file's own total.
     expect([...plan.seats.keys()]).toEqual(["codex-1", "claude-code-1"]);
-    expect(plan.seats.get("codex-1")).toEqual({ sessionId: CODEX_SESSION, home: join(source.record, "agents", "codex-1", "home"), baseline: { input: 1_901, cached: 9_088, output: 5 } });
+    expect(plan.seats.get("codex-1")).toEqual({ sessionId: CODEX_SESSION, home: join(source.record, "agents", "codex-1", "home"), homeName: "codex-1", baseline: { input: 1_901, cached: 9_088, output: 5 } });
     expect(plan.seats.get("claude-code-1")!.baseline).toEqual({ input: 0, cached: 0, output: 0 });
     expect(Object.fromEntries(plan.fresh)).toEqual({ "codex-2": "no_session_file", "codex-3": "no_session", "codex-4": "new_seat" });
     // The same name under another harness is another agent.
@@ -138,6 +138,11 @@ describe("the record a run resumes from", () => {
     const plan = await planResume(joined, agents, codexSessionUsage);
     expect([...plan.seats].map(([name, seat]) => [name, seat.home])).toEqual([["codex-1", home(a.record, "codex-1")], ["codex-2", home(b.record, "codex-1")]]);
     expect(Object.fromEntries(plan.fresh)).toEqual({ "codex-3": "no_session" });
+    // Each keeps the folder its home was in, which Codex filed its session under: b's codex-1 is this run's codex-2.
+    expect([...plan.seats].map(([name, seat]) => [name, seat.homeName])).toEqual([["codex-1", "codex-1"], ["codex-2", "codex-1"]]);
+    // A record says so for a seat that was itself taken up under another name; a folder that is not a plain name is not taken.
+    const moved = await readResumeSource(await earlierRecord({ agents: [{ name: "codex-1", driver: "codex", session_id: CODEX_SESSION, home: "codex-7" }, { name: "codex-2", driver: "codex", session_id: CODEX_SESSION, home: "../codex-7" }] }));
+    expect(moved.seats.map((seat) => seat.homeName)).toEqual(["codex-7", "codex-2"]);
     // Records whose Rooms worked differently: the Room's rules are said again to every seat taken up.
     expect(joinRecords([{ source: a, seats: ["codex-1"] }, { source: { ...b, controls: "other" }, seats: ["codex-1"] }], agents).controls).toBe("");
     expect(() => joinRecords([{ source: a, seats: ["codex-9"] }], agents)).toThrow(/has no seat codex-9/u);
@@ -492,6 +497,21 @@ describe("a run that resumes a swarm", () => {
     expect(harnessTurns("codex-1")[0]!.input!).toContain("What was said then is in PREVIOUS_ROOM.md in /workspace, oldest first.");
     // Its usage is then the fresh session's whole total: nothing is taken off.
     await expect(stat(join(workspace, "earlier-rooms"))).rejects.toThrow();
+  });
+
+  it("puts a seat taken up under another name in the folder its session was made in, and says so in the record", async () => {
+    const record = await earlierRecord();
+    // This run's codex-2 takes up the earlier codex-1 (and codex-1 the earlier codex-2, whose session file is gone).
+    const source = joinRecords([{ source: await readResumeSource(record), seats: ["codex-2", "codex-1"] }], parseAgents(["codex", "codex"]));
+    const { calls, harnessTurns, episode, out } = await resumedRun(record, { input: { resume: { source, earlierRooms: null } } });
+    const two = containerName(ROOM, "codex-2");
+    expect(calls.some((call) => call.args.join(" ") === `cp ${join(record, "agents", "codex-1", "home")}/. ${two}:/home/agents/codex-1`)).toBe(true);
+    const first = harnessTurns("codex-2")[0]!.args;
+    expect([first.at(-2), first.includes("HOME=/home/agents/codex-1"), first.includes("CODEX_HOME=/home/agents/codex-1/.codex")]).toEqual([CODEX_SESSION, true, true]);
+    expect(calls.some((call) => call.args[0] === "cp" && call.args[1] === `${two}:/home/agents/codex-1`)).toBe(true);
+    expect(episode.agents.map((seat: { name: string; home?: string }) => [seat.name, seat.home])).toEqual([["codex-1", undefined], ["codex-2", "codex-1"], ["codex-3", undefined], ["claude-code-1", undefined]]);
+    // Taken up again from this run's record, it is still in that folder.
+    expect((await readResumeSource(out)).seats.map((seat) => seat.homeName)).toEqual(["codex-1", "codex-1", "codex-3", "claude-code-1"]);
   });
 
   it("tells a resumed seat the Room's rules again when the run's are not the earlier run's", async () => {

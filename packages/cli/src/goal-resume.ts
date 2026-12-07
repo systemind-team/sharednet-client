@@ -55,6 +55,8 @@ interface EarlierSeat {
   baseline: Usage;
   /** Where its home is, when it is not `<record>/agents/<name>/home` (a seat taken up from another record, `joinRecords`). */
   home?: string;
+  /** The folder its home was in, in its container: its name, unless it was itself a seat taken up under another name. */
+  homeName: string;
 }
 
 /** An earlier run's record, as far as taking its seats up again needs it. */
@@ -76,6 +78,11 @@ export interface SeatResume {
   /** The seat's saved home on this machine. */
   home: string;
   /**
+   * The folder the home goes back into, in the seat's new container: the one it was in. Codex files a session under its
+   * absolute path, so a seat taken up under another name (`joinRecords`) that moved its home would find no session.
+   */
+  homeName: string;
+  /**
    * What the session had used when the earlier run ended. Codex reports a resumed session's
    * running total, so this run counts only what comes after it.
    */
@@ -90,6 +97,7 @@ export interface ResumePlan {
 const ZERO: Usage = { input: 0, cached: 0, output: 0 };
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
 const MEMBER_ID = /^i_[A-Za-z0-9]{6,40}$/;
+const HOME_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);
@@ -145,6 +153,7 @@ export async function readResumeSource(directory: string): Promise<ResumeSource>
       memberId: typeof agent.member_id === "string" && MEMBER_ID.test(agent.member_id) ? agent.member_id : null,
       usage: usageOf(agent.usage),
       baseline: record(before) ? usageOf(before.baseline) : { ...ZERO },
+      homeName: typeof agent.home === "string" && HOME_NAME.test(agent.home) ? agent.home : agent.name,
     }];
   });
   return {
@@ -190,14 +199,14 @@ export async function planResume(source: ResumeSource, agents: readonly AgentSpe
     if (file === null) { plan.fresh.set(agent.name, "no_session_file"); continue; }
     // The session's own file is exact. Without a total in it, what the earlier run counted, on top of what that run had left out.
     const total = agent.driver === "codex" ? await readFile(file, "utf8").then(codexTotal, () => null) : null;
-    plan.seats.set(agent.name, { sessionId: earlier.sessionId, home, baseline: agent.driver === "codex" ? total ?? addUsage(earlier.usage, earlier.baseline) : { ...ZERO } });
+    plan.seats.set(agent.name, { sessionId: earlier.sessionId, home, homeName: earlier.homeName, baseline: agent.driver === "codex" ? total ?? addUsage(earlier.usage, earlier.baseline) : { ...ZERO } });
   }
   return plan;
 }
 
 /**
  * `--resume-from <record>:<seat>,<seat>…`, once per record: the seats listed, record after record, are taken up by this run's
- * seats in order, each under its new name and with its own home. A team made of half of one earlier team and half of another
+ * seats in order, each under its new name and with its own home, in the folder it was in. A team made of half of one earlier team and half of another
  * (two teams' work merged, and some of each team's agents carrying on with it) is one run. The Room is new; what was said in
  * each earlier Room is kept for the seats to search, and the Room's rules are stated again unless every record's are this run's.
  */
