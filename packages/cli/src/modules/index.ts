@@ -5,7 +5,7 @@
  * run record), so two runs can be told apart by their modules alone.
  *
  *   slot         option(s)                                       default          module file
- *   team         --roster                                        names            team.ts
+ *   team         --roster, --weight                              names, none      team.ts, weight.ts
  *   state        --task-judge, --activity-view, --task-board     off, off, off    state.ts, runner-view.ts
  *   topology     --topology                                      all              topology.ts
  *   protocol     --message-schema                                free             protocol.ts
@@ -23,6 +23,7 @@ import type { Roster } from "./team.ts";
 import type { Topology } from "./topology.ts";
 import type { TempFiles, Workspaces } from "./workspaces.ts";
 import type { View } from "./names-view.ts";
+import type { Weights } from "./weight.ts";
 
 export interface HarnessModules {
   taskJudge: TaskJudge;
@@ -40,6 +41,8 @@ export interface HarnessModules {
   tmp?: TempFiles;
   /** `names` (names-view.ts): what each seat is shown and who a record wakes, as one module. Left out: off. */
   view?: View;
+  /** weight.ts: what a seat says is shown to every lighter seat too. Left out: every seat weighs the same. */
+  weight?: Weights;
 }
 
 export const DEFAULT_MODULES: HarnessModules = Object.freeze({
@@ -60,7 +63,7 @@ export function describeModules(modules: HarnessModules): Record<string, unknown
   // A slot at its default adds nothing, so a record is what it was before the slot existed.
   return {
     state: { task_judge: modules.taskJudge, activity_view: modules.activityView, ...((modules.taskBoard ?? "off") === "off" ? {} : { task_board: modules.taskBoard }) },
-    ...((modules.roster ?? "names") === "names" ? {} : { team: { roster: modules.roster } }),
+    ...((modules.roster ?? "names") === "names" && !modules.weight ? {} : { team: { roster: modules.roster ?? "names", ...(modules.weight ? { weight: Object.fromEntries(modules.weight) } : {}) } }),
     topology: modules.topology.kind === "islands" ? `islands:${modules.topology.count}` : "all",
     protocol: modules.messageSchema,
     information: modules.probe ? { probe: modules.probe.command, every_ms: modules.probe.everyMs } : null,

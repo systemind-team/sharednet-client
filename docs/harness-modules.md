@@ -25,7 +25,7 @@ before any of these options existed. A run records what it used in `episode.json
 
 | Module | Decides | Reference setting | Options |
 | --- | --- | --- | --- |
-| Team | who is on the team | the seats you name, one model each | `--agent` (once per seat), `--reasoning-effort`, `--context-window`, `--compact-at`, `--probe` + `--probe-every`, `--roster` |
+| Team | who is on the team | the seats you name, one model each | `--agent` (once per seat), `--reasoning-effort`, `--context-window`, `--compact-at`, `--probe` + `--probe-every`, `--roster`, `--weight` |
 | Start | how the goal reaches the team | every seat gets the goal at once | none yet |
 | Activation | what resumes a seat, and when its turn ends | a teammate's post resumes every idle seat once the board has been quiet for 2 s | `--message-routing`, `--turn-policy`, `--loop` + `--rest`, `--turn-limit`, `--disallow-tools` |
 | Delivery | which posts a resumed seat is given, and what else comes with them | everything new at the start of the turn; more on `sharednet read` | `--mention-gate`, `--topology`, `--activity-view[=runner]` |
@@ -49,6 +49,11 @@ that every option has one place.
 - New: `--roster models` names every seat with its model, in the opening ("The others: codex-2
   (gpt-6-astra), …") and in the runner's view. Left out, the roster is names only, and a seat cannot
   tell a stronger teammate from a weaker one.
+- New: `--weight <model>=<n>[,<model>=<n>...]` (with `--view names` and `--roster models`) weighs each seat by its model (1 when
+  not named). What a seat says is shown to every lighter seat as well: one it did not reach is handed it with its next wake,
+  before the records that woke it. It wakes no one; acts (claim, note, done, check) and the runner's lines weigh nothing. With
+  every weight the same no seat is lighter than another and a run is what it was without the option. The record keeps it under
+  `team`, and `routing.ndjson` lists on each wait what a seat heard this way (`heard`).
 
 Not yet: adding or retiring a seat during a run, roles.
 

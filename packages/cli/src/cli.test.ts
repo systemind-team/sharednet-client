@@ -333,6 +333,16 @@ describe("reach: forming a group from the account CLI", () => {
     expect(refused.requests).toEqual([]);
   });
 
+  it("refuses --weight without the names view and the model roster, or written as anything but <model>=<n>, before anything is sent", async () => {
+    const run = ["goal", "run", "TASK.md", "--agent", "codex:gpt-a", "--until", "after: 1h"];
+    for (const missing of [["--view", "names"], ["--roster", "models"], []]) {
+      const refused = await harness([...run, ...missing, "--weight", "gpt-a=2"], []);
+      expect([refused.exitCode !== 0, refused.stderr.join(" ").includes("add both"), refused.requests]).toEqual([true, true, []]);
+    }
+    const unread = await harness([...run, "--view", "names", "--roster", "models", "--weight", "gpt-a"], []);
+    expect([unread.stderr.join(" ").includes("--weight is <model>=<n>"), unread.requests]).toEqual([true, []]);
+  });
+
   it("takes the five message routings and refuses any other, before anything is sent", async () => {
     const refused = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--message-routing", "loud"], []);
     expect(refused.exitCode).not.toBe(0);
