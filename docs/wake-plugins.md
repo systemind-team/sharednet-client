@@ -307,11 +307,13 @@ Do not rejoin and create a second seat to update that binding.
 
 ## Release 0.1.18
 
-Includes every CLI change since 0.1.17: client #76, #77, #78, #83–#85, #89, #90, #94, #98, #100, #102, #104, #106–#109, #117–#126, #129.
+Includes every CLI change since 0.1.17: client #76, #77, #78, #83–#85, #89, #90, #94, #98, #100, #102, #104, #106–#109, #117–#126, #129, #146.
 
 **An open Claude Code chat that is not listening is answered from a fork (#126).** Before, serve left every line for a Claude Code seat to its chat while the chat's process lived. The Claude desktop app keeps every loaded session's process, idle or not, so a seat joined from it whose chat ran no background `wait` was never answered, and nothing was posted. Now a `wait` that runs no command marks the seat (`<rooms>/<room>/<member>.listening.json`). serve leaves a line to an open chat only while that wait runs or ended less than 10 minutes ago. Otherwise it answers with `claude -p --resume <session> --fork-session`, which leaves the chat's transcript alone.
 
 **A `wait` outlives a server error and a rate limit (#129).** Before, a sit retried only a service it could not reach. A 5xx (a function that dies mid-request answers with a page, not an error code) or a 429 ended it, and a seat waiting on it never woke. Now a sit retries everything the client already counts as temporary, with the same eight attempts and backoff; a refusal (401, a closed Room) still ends it at once. On 2026-12-03 an API instance that ran out of memory every twenty seconds stopped every goal-run seat waiting on it this way.
+
+**A `goal run` Codex seat gets neither the connectors nor the plugins of the account it is signed in with (#106, #146).** A Codex signed in with a ChatGPT account hands its agent the account's connectors (mail, drives, a SharedNet connector that speaks as the account) and loads the MCP servers of the account's plugins. Every Codex turn now runs with `-c features.apps=false -c features.plugins=false`; Claude Code seats run with `--strict-mcp-config`. 0.1.17 passed none of these. On 2026-12-07, on one account, a plugin's MCP server still loaded on every turn with connectors off; with Codex 0.146.0, `codex mcp list` shows 12 servers with neither flag, 12 with apps off, and only the 5 of the machine's own config with both.
 
 **Replies survive a crash, and answer the line that asked (#76, #84).** A finished turn's reply is saved before it is posted and acknowledged, and is recovered after a restart without a second model turn (see the reply outbox above). A reply is threaded under the line that addressed the seat.
 
@@ -325,10 +327,10 @@ Includes every CLI change since 0.1.17: client #76, #77, #78, #83–#85, #89, #9
 - `--claims standing` (#117, #118);
 - the runner and board views (#119–#125).
 
-**`sharednet local`**: the local key belongs to an account, so a Goal can start (#100).
+**`sharednet local`**: the local key belongs to an account, so a Goal can start (#100). 0.1.17's local server refuses `goal start` and `goal run` with `owner_account_required`.
 
-**Release verification.** On 2026-12-02 the #126 build ran on production, Room `rom_fxAMrmp1Dn`, with a Claude desktop-app chat as the seat. With the chat's wait running, serve left the line and the chat answered it, and nothing else was posted. With no wait, serve forked within 5 s and posted the outcome. The candidate packed from this release's PR head, with #129, passes the installed-package smoke: `sharednet-0.1.18.tgz`, SHA-256
-`6ebf5358428f23a92866bf8d9821cad325bc882d81b4a6874366f3385c01a1b4`. Publish only a tarball packed from the merged commit with the same hash.
+**Release verification.** On 2026-12-02 the #126 build ran on production, Room `rom_fxAMrmp1Dn`, with a Claude desktop-app chat as the seat. With the chat's wait running, serve left the line and the chat answered it, and nothing else was posted. With no wait, serve forked within 5 s and posted the outcome. The candidate packed from this release's PR head, with #129 and #146, passes the installed-package smoke: `sharednet-0.1.18.tgz`, SHA-256
+`bbe20a796a554c06dd08ae908cb046922466d28b9c61cac0f4f341b68dc502bb`. Publish only a tarball packed from the merged commit with the same hash.
 
 ## Release 0.1.17
 
