@@ -130,7 +130,7 @@ describe("a turn", () => {
   it("starts a harness with nothing asked of a person, and resumes the same session on the next wake", () => {
     const codex = { name: "codex-1", driver: "codex" as const, model: "gpt-6-luna" };
     expect(turnCommand(codex, null)).toEqual([
-      "codex", "exec", "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "-c", "features.apps=false", "-c", 'web_search="live"', "-m", "gpt-6-luna", "-",
+      "codex", "exec", "--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "-c", "features.apps=false", "-c", "features.plugins=false", "-c", 'web_search="live"', "-m", "gpt-6-luna", "-",
     ]);
     expect(turnCommand(codex, "thread-1").slice(0, 3)).toEqual(["codex", "exec", "resume"]);
     expect(turnCommand(codex, "thread-1").slice(-2)).toEqual(["thread-1", "-"]);
@@ -146,8 +146,11 @@ describe("a turn", () => {
     const first = turnCommand(codex, null);
     expect(first.at(-1)).toBe("-");
     expect(turnCommand(codex, "thread-1").slice(-2)).toEqual(["thread-1", "-"]);
-    // Signed in with an account, Codex would hand the seat that account's connectors as tools.
+    // Signed in with an account, Codex would hand the seat that account's connectors as tools, and load its plugins'
+    // MCP servers: on 2026-12-07 a plugin's server loaded on every turn with the connectors already off.
     expect(first.join(" ")).toContain("-c features.apps=false");
+    expect(first.join(" ")).toContain("-c features.plugins=false");
+    expect(turnCommand(codex, "thread-1").join(" ")).toContain("-c features.plugins=false");
     const claude = { name: "claude-code-1", driver: "claude-code" as const, model: null };
     expect(turnCommand(claude, null)).toContain("--strict-mcp-config");
     expect(turnCommand(claude, "session-1").slice(-2)).toEqual(["--resume", "session-1"]);

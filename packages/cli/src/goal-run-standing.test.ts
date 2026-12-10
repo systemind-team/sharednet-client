@@ -12,7 +12,11 @@ import { goalWatch } from "./goal.ts";
 import { DEFAULT_IMAGE, containerName, openingPrompt, parseAgents, restPrompt, runGoal, wakePrompt, type DockerRunner, type GoalRunInput } from "./goal-run.ts";
 import { ClaimBoard } from "./modules/standing.ts";
 
-/** `--claims standing` (modules/standing.ts). Off: a run with the SWE-sweep baseline flags is what it was on 0bef803. On: one test per behaviour. */
+/**
+ * `--claims standing` (modules/standing.ts). Off: a run with the SWE-sweep baseline flags is what it was on 0bef803. On: one test per behaviour.
+ * The run's pin moved once, on 2026-12-10, for D3 as amended (`-c features.plugins=false` on every Codex turn); with that argument taken out,
+ * the run is character for character the one pinned before.
+ */
 
 const ROOM = "rom_AbCdEfGhIj";
 const AT = "2026-10-05T12:00:00.000Z";
@@ -98,7 +102,7 @@ describe("goal run without --claims standing", () => {
       lines: async (_after, parked) => (said || parked < 2 ? [] : (said = true) && [line(3, "codex-1", "DONE: parser"), line(4, "codex-1", "@codex-2 looks fine"), line(5, "codex-2", "DONE: lexer"), line(6, "codex-1", "DONE again")]),
     });
     if (process.env.SHAREDNET_PRINT_PINS) console.log(`PIN run: ${createHash("sha256").update(text).digest("hex")}`);
-    expect(createHash("sha256").update(text).digest("hex")).toBe("72dce969b608969cc2b5a4ab2c4e0f29201a24d88d786d7ee6964e60f21ce49e");
+    expect(createHash("sha256").update(text).digest("hex")).toBe("8f4e0f2ff2b2ef0486c117980e4babb72ffa6837f52503f7d4f5fafec0afc704");
     const seats = parseAgents(["codex:gpt-5.6-luna", "codex:gpt-5.6-luna", "codex:gpt-6-astra"]);
     const prompts = [
       openingPrompt({ seat: seats[0]!, seats, roomId: ROOM, goal: "Find and fix the bugs.", goalSequence: 1, until: UNTIL, ...FLAGS }),

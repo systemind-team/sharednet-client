@@ -43,6 +43,12 @@ The runner delivers turns and keeps the record. It does not manage the team.
 | D8 | A wake still carries everything addressed to the seat since its last turn. Bounding it is a module family ("wake delivery"), off by default: headers only for `@all` with the text left to read, a cap on characters, a cap on messages, and others to come. | protocol, unchanged |
 | D9 | `episode.json` gains a health section per seat: minutes without a working turn, failed turns by cause, tools called that the harness did not declare, and whether every seat had claimed without the Room ending. | record |
 
+**D3, amended 2026-12-10: an account's plugins are off too.** D3 switched off a Codex seat's connectors with
+`-c features.apps=false`. A ChatGPT login also carries the plugins of the account's workspace, and a plugin brings
+its own MCP servers, which that flag does not touch. On 2026-12-07, on one account, a seat with connectors off still
+loaded a plugin's MCP server on every turn. Codex seats now also run with `-c features.plugins=false`. Claude Code
+seats are unchanged: `--strict-mcp-config` already leaves out every server a run does not name, a plugin's included.
+
 ## Why D8 is a module and not a fix
 
 In the measured team runs `@all` was 14% to 19% of the messages but about 90% of the deliveries, because one `@all`
