@@ -1,6 +1,7 @@
 import { compiledPrompt, COMPILED_HELP, type CompiledState } from "./compiled.ts";
 import { controlPaths, isTaskMessage, type Task } from "./board-controls.ts";
 import { DEFAULT_MODULES, describeModules, seatEnvironment, type HarnessModules } from "./modules/index.ts";
+import { outweighs } from "./modules/weight.ts";
 import { PROBE_HELP, probeMessage } from "./modules/information.ts";
 import { SBAR_HELP, renderRequests, requestsFor } from "./modules/protocol.ts";
 import { RUNNER_VIEW_DIR, RUNNER_VIEW_EVERY_MS, RUNNER_VIEW_HELP, RoomLog, RunnerView, WORKSPACE_ALIASES } from "./modules/runner-view.ts";
@@ -1754,6 +1755,13 @@ export async function runGoal(
         // Said since the last turn, within the seat's reach (`--topology`) and not handed to it: the board counts them by item.
         const passed: WakeShape["messages"] = [];
         const unreached = (raw: WakeShape, handed: WakeShape) => reachable(raw, seat, records, modules.topology).messages.filter((message) => !handed.messages.includes(message) && !isTaskMessage(message.content));
+        // `--weight`: what a heavier seat said and the seat was not handed, kept for its next wake. It wakes no one.
+        const heard: WakeShape["messages"] = [];
+        const hears = (raw: WakeShape, handed: readonly WakeShape["messages"][number][]) => {
+          const kept = raw.messages.filter((message) => !handed.includes(message) && !isTaskMessage(message.content) && outweighs(modules.weight, records.find((other) => other.name === message.sender?.name), seat));
+          heard.push(...kept);
+          return kept.length ? { heard: kept.map((message) => message.sequence) } : {};
+        };
         while (!ended) {
           const rest = restUntil === null || rests(seat.name) ? [] : ["--on", `after ${Math.max(1, Math.ceil((restUntil - dependencies.now().getTime()) / 1000))}s`];
           const waited = await exec(seat, ["sharednet", "wait", "--on", "message", "--on", "closed", ...rest, "--settle", "2s", "--ack", "manual", "--json"]);
@@ -1775,8 +1783,9 @@ export async function runGoal(
             const named = wake.messages.filter((message) => mentions(message.content, { memberId: seat.member_id ?? "", name: seat.name }));
             heldFrom ??= raw.from;
             heldSaid += raw.messages.length - named.length;
+            const weighed = hears(raw, named);
             if (boardView || namesView) passed.push(...wake.messages.filter((message) => !named.includes(message) && !isTaskMessage(message.content)), ...unreached(raw, wake));
-            await appendFile(join(input.out, "routing.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), seat: seat.name, wake_id: raw.wake_id, from: raw.from, through: raw.through, delivered: named.map((message) => message.sequence), model_wake: named.length > 0, claim_stands: board?.stands(seat.name) ?? false })}\n`);
+            await appendFile(join(input.out, "routing.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), seat: seat.name, wake_id: raw.wake_id, from: raw.from, through: raw.through, delivered: named.map((message) => message.sequence), model_wake: named.length > 0, claim_stands: board?.stands(seat.name) ?? false, ...weighed })}\n`);
             if (named.length > 0) {
               wake = { ...wake, from: heldFrom, messages: named };
               break;
@@ -1786,17 +1795,23 @@ export async function runGoal(
             continue;
           }
           const delivered = wake.messages.map(message => message.sequence);
+          const weighed = hears(raw, wake.messages);
           const rested = restUntil !== null && raw.fired.some(label => label.startsWith("after "));
           const goes = delivered.length > 0 || rested || (messageRouting === "broadcast" && !boardActsAreState && modules.topology.kind === "all");
           // Counted as in a turn before anything awaits: the next seat whose rest ends sees one open item fewer.
           if (goes) boardView?.wakes(seat.name);
           unrouted += raw.messages.length - delivered.length;
           if (boardView || namesView) passed.push(...unreached(raw, wake));
-          if (messageRouting !== "broadcast" || boardActsAreState || modules.topology.kind !== "all") await appendFile(join(input.out, "routing.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), seat: seat.name, wake_id: raw.wake_id, from: raw.from, through: raw.through, delivered, skipped: raw.messages.filter(m => !delivered.includes(m.sequence)).map(m => m.sequence), model_wake: delivered.length > 0 || rested, ...(rested ? { rested: true } : {}) })}\n`);
+          if (messageRouting !== "broadcast" || boardActsAreState || modules.topology.kind !== "all") await appendFile(join(input.out, "routing.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), seat: seat.name, wake_id: raw.wake_id, from: raw.from, through: raw.through, delivered, skipped: raw.messages.filter(m => !delivered.includes(m.sequence)).map(m => m.sequence), model_wake: delivered.length > 0 || rested, ...(rested ? { rested: true } : {}), ...weighed })}\n`);
           if (goes) break;
           if (raw.wake_id) await exec(seat, ["sharednet", "ack", raw.wake_id, "--json"]);
         }
         if (ended || !wake) return;
+        if (heard.length) {
+          const kept = new Set(heard.map((message) => message.sequence));
+          wake = { ...wake, messages: [...heard, ...wake.messages].sort((a, b) => a.sequence - b.sequence) };
+          passed.splice(0, passed.length, ...passed.filter((message) => !kept.has(message.sequence)));
+        }
         const resting = heldFrom !== null && (board?.stands(seat.name) ?? false) ? [restingNote(heldSaid)] : [];
         const context = await wakeContext(seat, wake, passed);
         // The board view's wake starts with the board; the posts handed to the seat follow it.

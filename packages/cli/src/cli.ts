@@ -21,6 +21,7 @@ import { parseMessageSchema } from "./modules/protocol.ts";
 import { keepsBoard, parseActivityView, parseTaskBoard, parseTaskJudge } from "./modules/state.ts";
 import { parseTempFiles, parseWorkspaces } from "./modules/workspaces.ts";
 import { parseView } from "./modules/names-view.ts";
+import { parseWeights } from "./modules/weight.ts";
 import { parseRoster } from "./modules/team.ts";
 import { parseClaims } from "./modules/standing.ts";
 import { parseTopology } from "./modules/topology.ts";
@@ -160,6 +161,7 @@ const optionValueNames = new Set([
   "task-judge",
   "task-board",
   "roster",
+  "weight",
   "topology",
   "message-schema",
   "probe",
@@ -666,7 +668,7 @@ export async function sayNextGoal(client: ApiClient, apiKey: string, runnerToken
 }
 
 async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments, dependencies: ResolvedDependencies): Promise<unknown> {
-  assertOnlyOptions(parsed, ["agent", "until", "workspace", "out", "name", "image", "agent-user", "isolate", "model-api", "check-every", "quiet-checks", "web-search", "turn-limit", "turn-policy", "loop", "rest", "said-by", "claims", "type", "mention-gate", "task-gate", "message-routing", "harness-mode", "reasoning-effort", "context-window", "compact-at", "task-judge", "task-board", "roster", "activity-view", "topology", "message-schema", "probe", "probe-every", "workspaces", "merge-check", "hand-in-check", "view", "disallow-tools", "resume-from", "earlier-rooms", "room"]);
+  assertOnlyOptions(parsed, ["agent", "until", "workspace", "out", "name", "image", "agent-user", "isolate", "model-api", "check-every", "quiet-checks", "web-search", "turn-limit", "turn-policy", "loop", "rest", "said-by", "claims", "type", "mention-gate", "task-gate", "message-routing", "harness-mode", "reasoning-effort", "context-window", "compact-at", "task-judge", "task-board", "roster", "weight", "activity-view", "topology", "message-schema", "probe", "probe-every", "workspaces", "merge-check", "hand-in-check", "view", "disallow-tools", "resume-from", "earlier-rooms", "room"]);
   const requestedType = roomType(parsed);
   const namedMode = option(parsed, "harness-mode");
   const turnPolicy = option(parsed, "turn-policy") ?? "legacy";
@@ -719,6 +721,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
     workspaces: parseWorkspaces(option(parsed, "workspaces"), option(parsed, "merge-check"), option(parsed, "hand-in-check")),
     tmp: parseTempFiles(option(parsed, "tmp")),
     ...(parseView(option(parsed, "view")) ? { view: "names" as const } : {}),
+    ...(parsed.options.has("weight") ? { weight: parseWeights(option(parsed, "weight")) } : {}),
   };
   if (!isDefaultModules(modules) && namedMode !== undefined) {
     throw localError("invalid_arguments", "--harness-mode fixes a frozen treatment; the module options are not part of one yet.");
@@ -728,6 +731,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   }
   // The names view is what a seat is shown and whom a record wakes in one: it stands in for the view, routing and board options.
   if (modules.view && (modules.activityView !== false || modules.taskBoard !== "off" || (messageRouting !== undefined && messageRouting !== "view"))) throw localError("invalid_arguments", "--view names decides what each agent is shown and whom a record wakes: leave out --activity-view, --task-board and --message-routing.");
+  if (modules.weight && (!modules.view || modules.roster !== "models")) throw localError("invalid_arguments", "--weight shows what a seat says to the lighter seats it did not reach under --view names, and they know whom they hear by --roster models: add both.");
   // The board view keeps the open board; board routing routes by it.
   if (keepsBoard(modules.activityView) && modules.taskBoard !== "open") throw localError("invalid_arguments", `--activity-view=${modules.activityView} keeps the open board: add --task-board open.`);
   if (messageRouting === "board" && !keepsBoard(modules.activityView)) throw localError("invalid_arguments", "--message-routing board routes by the board: add --activity-view=board.");
@@ -735,7 +739,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   if (parsed.positionals.length !== 1) {
     throw localError(
       "invalid_arguments",
-      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model] [--agent claude-code[:model]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing]] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board|view] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board|own]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--workspaces shared|own [--merge-check <command>] [--hand-in-check <command>]] [--tmp container|turn] [--view names] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
+      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model] [--agent claude-code[:model]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing]] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board|view] [--task-judge off|lexical] [--task-board off|open] [--roster names|models [--weight <model>=<n>,...]] [--activity-view[=runner|board|own]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--workspaces shared|own [--merge-check <command>] [--hand-in-check <command>]] [--tmp container|turn] [--view names] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
     );
   }
   const agents = parseAgents(parsed.repeated.get("agent") ?? []);
