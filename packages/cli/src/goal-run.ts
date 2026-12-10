@@ -736,7 +736,8 @@ const CODEX_PROVIDER = "goal_api";
  * The command of one turn. The prompt is not in it: the caller writes it to the command's stdin, so that its length
  * is not bound by what one command-line argument may hold (128 KB on Linux; a busy Room's wake passes that).
  * A seat has the tools its harness comes with and no others: the connectors of the account it is signed in with
- * (mail, drives, a SharedNet connector that speaks as the account) are switched off.
+ * (mail, drives, a SharedNet connector that speaks as the account) are switched off, and so are its plugins, which
+ * bring their own MCP servers.
  * docs/decisions/2026-11-29-goal-run-is-a-reliable-pipe.md, D2 and D3.
  */
 export function turnCommand(seat: AgentSpec, sessionId: string | null, webSearch: WebSearch = "live", turnLimitSeconds: number | null = null, codexBase: CodexBase | null = null, model: CodexModel = {}, disallowedTools: readonly string[] = []): string[] {
@@ -761,7 +762,7 @@ export function turnCommand(seat: AgentSpec, sessionId: string | null, webSearch
       ...(model.contextWindow === undefined ? [] : ["-c", `model_context_window=${model.contextWindow}`]),
       ...(model.compactAt === undefined ? [] : ["-c", `model_auto_compact_token_limit=${model.compactAt}`]),
     ];
-    const flags = ["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "-c", "features.apps=false", "-c", search, ...base, ...tuning, ...(seat.model ? ["-m", seat.model] : [])];
+    const flags = ["--json", "--skip-git-repo-check", "--dangerously-bypass-approvals-and-sandbox", "-c", "features.apps=false", "-c", "features.plugins=false", "-c", search, ...base, ...tuning, ...(seat.model ? ["-m", seat.model] : [])];
     // "-" in the prompt's place: read it from stdin.
     return sessionId === null ? [...limit, "codex", "exec", ...flags, "-"] : [...limit, "codex", "exec", "resume", ...flags, sessionId, "-"];
   }

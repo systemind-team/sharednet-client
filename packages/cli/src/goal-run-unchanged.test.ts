@@ -29,6 +29,10 @@ import { DEFAULT_IMAGE, containerName, openingPrompt, parseAgents, runGoal, turn
  * Pinned once more the same day for D9: every seat's record gains `health` (failures by cause, failed waits, the
  * longest streak, seconds down, tools the run did not give). With that object taken out again, each transcript is
  * character for character the one pinned before; a run in which nothing fails reads the clock no more often.
+ *
+ * Pinned again on 2026-12-10 for D3 as amended: a Codex seat's plugins are off too (`-c features.plugins=false`). With
+ * that one argument taken out of each Codex turn, each transcript and the commands are character for character the
+ * ones pinned before; the Claude Code run's pin and the prompts' pin did not move.
  */
 
 const ROOM = "rom_AbCdEfGhIj";
@@ -182,14 +186,14 @@ describe("goal run without --resume-from is what it was", () => {
       ["codex:gpt-6-luna", "codex"],
       { codexAuth: { kind: "login", file: "/Users/someone/.codex/auth.json" } },
       {},
-      "c53404e677f43a92f3f8c4e40e3a981de424c0173ca3e4716c80e70a0808038f",
+      "bf204172c75fe5aa69152817ff9272d2bddb03657c59e3783597f27b58c8bbf2",
     ],
     [
       "a Codex and a Claude Code seat with the gates, mentions-only, tuned Codex and no web",
       ["codex:gpt-6.1-sol", "claude-code:sonnet"],
       { codexAuth: { kind: "api-key" }, claudeAuth: "CLAUDE_CODE_OAUTH_TOKEN" },
       { mentionGate: true, taskGate: true, messageRouting: "mentions-only", webSearch: "off", disallowedTools: ["ScheduleWakeup"], turnLimitMs: 600_000, codexModel: { reasoningEffort: "low", contextWindow: 262_144, compactAt: 200_000 } },
-      "50268b522fa95c97cc27e71e55374dbb9c744133bd21813d02939b08d89afeb7",
+      "6ab00e7493d991e2ebc1437720a6db03e6b8c0e5b4d4510dd879f3f927607363",
     ],
     [
       "one Claude Code seat alone, with the activity view",
@@ -203,7 +207,7 @@ describe("goal run without --resume-from is what it was", () => {
       ["codex", "codex"],
       { codexAuth: { kind: "api-key" } },
       { turnPolicy: "cooperative-v1" },
-      "04400f489ab8baf5f71472e8147724cfbfd69fe17f709e079a5ec0743c554434",
+      "a34bb3b72045769643ae2dfc9dff1f6e9a680e97764358055740e3a0107b7e0c",
     ],
   ] as const)("%s", async (_name, agents, plan, input, expected) => {
     const text = await transcript([...agents], plan as Partial<RunPlan>, input as Partial<GoalRunInput>);
@@ -233,6 +237,6 @@ describe("goal run without --resume-from is what it was", () => {
     ];
     if (process.env.SHAREDNET_PRINT_PINS) console.log(`PIN prompts: ${sha(JSON.stringify(prompts))}\nPIN commands: ${sha(JSON.stringify(commands))}`);
     expect(sha(JSON.stringify(prompts))).toBe("696c3fa7a5839a665461fa18149fa424be1874ca9846461db4c4ce7ad1fa831e");
-    expect(sha(JSON.stringify(commands))).toBe("2bd6a3b9f816ff796cf4e88c65b02a4b140dac9e02d8ac91857d0fa007b5e192");
+    expect(sha(JSON.stringify(commands))).toBe("a4dd8013135aac32df2bb6ab656d76c335c2187f176ad352bc5929729658e806");
   });
 });
