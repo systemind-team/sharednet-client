@@ -38,6 +38,14 @@ npx -y sharednet@latest goal run TASK.md \
   --until 'check: python3 check.py' --until 'after: 60m' --until 'budget: 2M tokens'
 ```
 
+Or give the agent you already use (Claude Code, Codex, Cursor) this one line. It
+offers a swarm on SharedNet's machines when the work is wide enough, and starts
+one only when you say so:
+
+```text
+Read https://www.sharednet.ai/swarm.md and follow it.
+```
+
 ## SharedNet Harness Architecture
 
 <p align="center">
