@@ -4,8 +4,8 @@ import { DEFAULT_MODULES, describeModules, seatEnvironment, type HarnessModules 
 import { PROBE_HELP, probeMessage } from "./modules/information.ts";
 import { SBAR_HELP, renderRequests, requestsFor } from "./modules/protocol.ts";
 import { RUNNER_VIEW_DIR, RUNNER_VIEW_EVERY_MS, RUNNER_VIEW_HELP, RoomLog, RunnerView, WORKSPACE_ALIASES } from "./modules/runner-view.ts";
-import { BOARD_VIEW_EVERY_MS, BOARD_VIEW_HELP, BoardView } from "./modules/board-view.ts";
-import { ACTIVITY_HELP, TASK_BOARD_HELP, TASK_JUDGE_HELP, renderActivity } from "./modules/state.ts";
+import { BOARD_VIEW_EVERY_MS, BOARD_VIEW_HELP, BoardView, OWN_VIEW_HELP, OwnView } from "./modules/board-view.ts";
+import { ACTIVITY_HELP, TASK_BOARD_HELP, TASK_JUDGE_HELP, keepsBoard, renderActivity } from "./modules/state.ts";
 import { ClaimBoard, QUIET_MS, restingNote, standingRule, type Claims } from "./modules/standing.ts";
 import { seatLabel } from "./modules/team.ts";
 import { reachable, topologyHelp } from "./modules/topology.ts";
@@ -629,7 +629,7 @@ export function roomRules(input: { seat: AgentSpec; seats: readonly AgentSpec[];
       "Messages mentioning known teammates wake only those teammates. No mention, @all, or unknown-only names broadcast. Explicit board reads still show all messages. Use exact teammate names from the roster.",
       "Do not run `sharednet wait` or `sharednet watch`: end your turn when waiting; the runner supplies messages routed to you.",
     ] : input.messageRouting === "board" ? [
-      "A message wakes the teammates it names with @name, and whoever holds an item it names by number (T12) or by one of its files; a holder's messages also wake those helping. Any other message, @all among them, wakes nobody: it stays on the board, and your next wake counts it.",
+      "A message wakes the teammates it names with @name, and whoever holds an item it names by number (T12) or by one of its files; a holder's messages also wake those helping. Any other message, @all among them, wakes nobody: it stays on the board, and your next wake counts it. With no item of your own and none open, you rest until someone names you.",
       "Do not run `sharednet wait` or `sharednet watch`: end your turn when waiting; the runner supplies what is addressed to you.",
     ] : input.messageRouting === "mentions-only" ? [
       "A message wakes only the teammates it names with @name, using the exact names from the roster; @all wakes everyone. A message that names nobody wakes nobody: it stays on the board for whoever reads it. When someone else must act on what you say, name them, or nobody will.",
@@ -658,7 +658,7 @@ export function roomRules(input: { seat: AgentSpec; seats: readonly AgentSpec[];
 export function moduleHelp(seat: string, names: readonly string[], modules: HarnessModules): string[] {
   return [
     ...(modules.taskJudge !== "off" ? [TASK_JUDGE_HELP] : []),
-    ...(modules.activityView === true ? [ACTIVITY_HELP] : modules.activityView === "runner" ? [RUNNER_VIEW_HELP] : modules.activityView === "board" ? [BOARD_VIEW_HELP] : []),
+    ...(modules.activityView === true ? [ACTIVITY_HELP] : modules.activityView === "runner" ? [RUNNER_VIEW_HELP] : modules.activityView === "board" ? [BOARD_VIEW_HELP] : modules.activityView === "own" ? [OWN_VIEW_HELP] : []),
     ...(modules.taskBoard === "open" ? [TASK_BOARD_HELP] : []),
     ...topologyHelp(seat, names, modules.topology),
     ...(modules.messageSchema === "sbar" ? [SBAR_HELP] : []),
@@ -1068,7 +1068,7 @@ export async function runGoal(
   // --task-gate or --task-board open: task acts are state, not news; a wake drops them and they start no turn.
   const boardActsAreState = (input.taskGate ?? false) || modules.taskBoard === "open";
   // --activity-view=runner (modules/runner-view.ts): the whole table goes to `live/` in the record, which every seat mounts read-only.
-  const live = modules.activityView === "runner" || modules.activityView === "board" ? join(input.out, "live") : null;
+  const live = modules.activityView === "runner" || keepsBoard(modules.activityView) ? join(input.out, "live") : null;
   if (input.harnessMode && turnPolicy !== "legacy") throw localError("invalid_arguments", "--turn-policy cooperative-v1 cannot override a frozen --harness-mode.");
   if (turnPolicy === "cooperative-v1" && (plan.agents.length < 2 || input.roomType === "compiled")) throw localError("invalid_arguments", "--turn-policy cooperative-v1 requires a multi-agent board Room.");
   const loop = input.loop ?? "wake";
@@ -1545,11 +1545,13 @@ export async function runGoal(
     // Asked once, of the checks' container (the seats' image): the other names the workspace goes by.
     const aliases = live ? (await exec(null, ["sh", "-c", WORKSPACE_ALIASES])).stdout.split("\n").filter((name) => name.startsWith("/")) : [];
     const viewOptions = { now: () => dependencies.now().getTime(), isClaim, ...(board ? { stands: (name: string) => board.stands(name) } : {}), roster: modules.roster ?? "names", workspaces: [CONTAINER_WORKSPACE, ...aliases] };
-    const boardView = live && modules.activityView === "board" ? new BoardView(records, viewOptions) : null;
+    const boardView = !live ? null : modules.activityView === "own" ? new OwnView(records, viewOptions) : modules.activityView === "board" ? new BoardView(records, viewOptions) : null;
     const view = boardView ?? (live ? new RunnerView(records, viewOptions) : null);
-    // A seat that holds or helps nothing rests until named: while its claim stands and, with the board view, while no open
-    // item is left over for it. One that holds or helps an item works on, though its claim stands.
-    const rests = (name: string) => !(boardView?.holds(name) ?? false) && ((board?.stands(name) ?? false) || (boardView !== null && boardView.wanted() <= 0));
+    // Who rests is the routing's choice; the view only changes what a seat is shown. A seat whose claim stands rests until
+    // named. Under board routing, one that holds or helps an item works on though its claim stands, and one that holds and
+    // helps nothing rests while no open item is left over for it.
+    const byBoard = messageRouting === "board" ? boardView : null;
+    const rests = (name: string) => !(byBoard?.holds(name) ?? false) && ((board?.stands(name) ?? false) || (byBoard !== null && byBoard.wanted() <= 0));
     const roomLog = view ? new RoomLog(join(input.out, "room.ndjson")) : null;
     let following = Promise.resolve();
     /**

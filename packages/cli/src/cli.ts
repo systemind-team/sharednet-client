@@ -18,7 +18,7 @@ import { parseDuration } from "./triggers.ts";
 import { isDefaultModules, type HarnessModules } from "./modules/index.ts";
 import { parseProbe } from "./modules/information.ts";
 import { parseMessageSchema } from "./modules/protocol.ts";
-import { parseActivityView, parseTaskBoard, parseTaskJudge } from "./modules/state.ts";
+import { keepsBoard, parseActivityView, parseTaskBoard, parseTaskJudge } from "./modules/state.ts";
 import { parseRoster } from "./modules/team.ts";
 import { parseClaims } from "./modules/standing.ts";
 import { parseTopology } from "./modules/topology.ts";
@@ -712,12 +712,12 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
     throw localError("invalid_arguments", "The module options are for plain board Rooms.");
   }
   // The board view keeps the open board; board routing routes by it.
-  if (modules.activityView === "board" && modules.taskBoard !== "open") throw localError("invalid_arguments", "--activity-view=board keeps the open board: add --task-board open.");
-  if (messageRouting === "board" && modules.activityView !== "board") throw localError("invalid_arguments", "--message-routing board routes by the board: add --activity-view=board.");
+  if (keepsBoard(modules.activityView) && modules.taskBoard !== "open") throw localError("invalid_arguments", `--activity-view=${modules.activityView} keeps the open board: add --task-board open.`);
+  if (messageRouting === "board" && !keepsBoard(modules.activityView)) throw localError("invalid_arguments", "--message-routing board routes by the board: add --activity-view=board.");
   if (parsed.positionals.length !== 1) {
     throw localError(
       "invalid_arguments",
-      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model] [--agent claude-code[:model]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing]] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
+      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model] [--agent claude-code[:model]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing]] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board|own]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
     );
   }
   const agents = parseAgents(parsed.repeated.get("agent") ?? []);

@@ -33,11 +33,12 @@ export function seatName(board: BoardState, memberId: string): string | null {
  * or a word that few titles on the board share (what the work is about, not how titles are phrased: a word in more than a tenth of
  * them says nothing). Told on the claim, never a reason to refuse it.
  */
-export function overlapping(board: BoardState, title: string, me: string | null): Array<{ item: string; title: string; holder: string | null; helpers: string[]; files: string[]; words: string[] }> {
+export function overlapping(board: BoardState, title: string, me: string | null, options: { words?: boolean } = {}): Array<{ item: string; title: string; holder: string | null; helpers: string[]; files: string[]; words: string[] }> {
   const paths = [...title.matchAll(/[\w.@+-]*[/.][\w./@+-]*\w/gu)].map((match) => match[0].replace(/^\.\//u, "")).filter((path) => path.includes("/") || /\.\w+$/u.test(path));
   const named = (file: string) => paths.some((path) => file === path || file.startsWith(`${path.replace(/\/$/u, "")}/`) || file.endsWith(`/${path}`));
   const terms = new Map(board.items.map((item) => [item.id, titleTerms(item.title)]));
-  const rare = [...titleTerms(title)].filter((term) => {
+  // The own view goes by files only: a word shared by a few titles named broad things more than the same work (12-02).
+  const rare = options.words === false ? [] : [...titleTerms(title)].filter((term) => {
     const titles = [...terms.values()].filter((set) => set.has(term)).length;
     return titles > 0 && titles <= Math.max(2, Math.floor(board.items.length / 10));
   });
@@ -57,7 +58,7 @@ export interface BoardSeen { at: number; items: Record<string, { status: string;
  * What changed since the seat last looked: the files it wrote that are another item's, with who is on that item (said first:
  * that is when it can still step aside or join), outside writes to its own items' files, who joined them, stalls.
  */
-export function boardNews(board: BoardState, me: string, seen: BoardSeen | null): { news: string[]; seen: BoardSeen } {
+export function boardNews(board: BoardState, me: string, seen: BoardSeen | null, options: { collisionsOnly?: boolean } = {}): { news: string[]; seen: BoardSeen } {
   const mine = board.items.filter((item) => item.holder === me || item.helpers.includes(me));
   const members = (item: BoardItem) => [item.holder, ...item.helpers].filter((name): name is string => name !== null);
   const next: BoardSeen = { at: board.at, items: Object.fromEntries(mine.map((item) => [String(item.id), { status: item.status, members: members(item) }])) };
@@ -70,6 +71,8 @@ export function boardNews(board: BoardState, me: string, seen: BoardSeen | null)
   const news = theirs.concat(mine.flatMap((item) => {
     const before = seen.items[String(item.id)], lines: string[] = [];
     for (const write of item.others) if (write.at > seen.at) lines.push(`${write.seat} wrote ${write.path}, a file of your T${item.id}`);
+    // The own view tells only of collisions: who joined and what stalled are the board's, not the seat's to act on.
+    if (options.collisionsOnly) return lines;
     for (const name of members(item)) if (before && name !== me && !before.members.includes(name)) lines.push(`${name} joined your T${item.id}`);
     if (item.status === "stalled" && before?.status !== "stalled") lines.push(`your T${item.id} is stalled: nothing written, run or noted for 15 min`);
     return lines;
