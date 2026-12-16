@@ -66,7 +66,13 @@ export function taskMessage(op: TaskAct, title: string, text?: string): string {
   if (op === "note" && !text?.trim()) throw localError("invalid_task_note", "A note says where the task stands: give it some text.");
   return MARKER + JSON.stringify({ op, title: title.trim(), ...(op === "note" ? { text: text!.trim() } : {}) });
 }
-export function projectTasks(messages: BoardMessage[]): Task[] {
+/**
+ * The board's tasks, replayed from the task acts. `together` (the own view, `--activity-view=own`): everyone on an item is
+ * on it alike. A claim of an item others are on puts the claimant on it too, as a join does; anyone on it may finish it; and
+ * when the first of them gives it back, the next keeps it. `owner` is then the first one on it, kept for the board's shape.
+ */
+export function projectTasks(messages: BoardMessage[], options: { together?: boolean } = {}): Task[] {
+  const together = options.together === true;
   const tasks = new Map<string, Task>();
   for (const message of [...messages].sort((a, b) => a.sequence - b.sequence)) {
     const act = readTaskAct(message.content);
@@ -77,14 +83,19 @@ export function projectTasks(messages: BoardMessage[]): Task[] {
     // Whoever acts first wins: a title is listed or claimed once; only its holder gives it back or finishes it.
     if (act.op === "add" && !task) tasks.set(key, { key, title: act.title.trim(), owner: null, owner_name: null, status: "open", claim_sequence: message.sequence });
     else if (act.op === "claim" && (!task || task.status === "open")) tasks.set(key, { ...task, key, title: task?.title ?? act.title.trim(), owner: who, owner_name: message.sender.name ?? null, status: "claimed", claim_sequence: message.sequence });
+    // Together, the next one on it keeps an item its first gives back.
+    else if (act.op === "release" && held && together && (task.helpers ?? []).length) {
+      Object.assign(task, { owner: task.helpers![0], owner_name: task.helper_names?.[0] ?? null });
+      leave(task, task.helpers![0]!);
+    }
     // Given back by its holder, an item is nobody's: its helpers leave with it.
     else if (act.op === "release" && held) { Object.assign(task, { owner: null, owner_name: null, status: "open", claim_sequence: message.sequence }); delete task.helpers; delete task.helper_names; }
     else if (act.op === "release" && helping) leave(task!, who);
-    else if (act.op === "done" && held) {
+    else if (act.op === "done" && (held || (together && helping))) {
       task.status = "done"; task.done_sequence = message.sequence;
     }
     // Anyone may work on an item someone holds; its holder and helpers say where it stands.
-    else if (act.op === "join" && task?.status === "claimed" && !held && !helping) {
+    else if ((act.op === "join" || (together && act.op === "claim")) && task?.status === "claimed" && !held && !helping) {
       task.helpers = [...(task.helpers ?? []), who]; task.helper_names = [...(task.helper_names ?? []), message.sender.name ?? null];
     } else if (act.op === "note" && (held || helping) && typeof act.text === "string" && act.text.trim()) task!.note = { text: act.text.trim(), sequence: message.sequence, by: message.sender.name ?? null };
   }

@@ -10,7 +10,7 @@ import type { ApiClient } from "./api-client.ts";
 import { projectTasks, taskMessage, type BoardMessage } from "./board-controls.ts";
 import { DEFAULT_IMAGE, containerName, parseAgents, roomRules, routeWake, runGoal, type DockerRunner, type WakeShape } from "./goal-run.ts";
 import { DEFAULT_MODULES, seatEnvironment } from "./modules/index.ts";
-import { BoardView, type BoardState } from "./modules/board-view.ts";
+import { BoardView, OWN_VIEW_HELP, OwnView, rendezvous, type BoardState } from "./modules/board-view.ts";
 import { boardNews, itemTitle, overlapping } from "./modules/board-news.ts";
 import { parseActivityView } from "./modules/state.ts";
 import type { RoomLine } from "./modules/runner-view.ts";
@@ -357,5 +357,169 @@ describe("goal run with the board view and board routing", () => {
     }, { docker, now: () => new Date((tick += 1_000)), sleep: () => new Promise((resolve) => setImmediate(resolve)) });
 
     expect((turns.get("codex-2") ?? 0) + (turns.get("codex-3") ?? 0)).toBe(3);   // a first turn each, and one more between them
+  });
+});
+
+describe("the board view under mentions-only routing", () => {
+  it("only shows: a free seat's rest still ends though no open item is left over, and its help names no routing", async () => {
+    const out = await temporary();
+    const workspace = await temporary();
+    const seats = parseAgents(["codex", "codex", "codex"]);
+    const lines: RoomLine[] = [];
+    const add = (name: string, content: string) => lines.push({ sequence: lines.length + 2, content, sender: { member_id: member(name), name }, sender_instance_id: member(name), created_at: AT });
+    const parked: Array<() => void> = [];
+    const turns = new Map<string, number>(), waits = new Map<string, number>(), prompts: string[] = [];
+    const bump = (map: Map<string, number>, key: string) => { map.set(key, (map.get(key) ?? 0) + 1); return map.get(key)!; };
+    // Both rests end once the board shows the one open item: under board routing only one seat would take a turn for it.
+    const onBoard = (async () => { while (!(await readFile(join(out, "live", "board.json"), "utf8").catch(() => "")).includes("Lexer")) await new Promise((resolve) => setTimeout(resolve, 1)); })();
+    const docker: DockerRunner = async (args, options = {}) => {
+      const name = seats.find((seat) => args.includes(containerName(ROOM, seat.name)))?.name ?? null;
+      const at = args.findIndex((arg) => arg.startsWith(containerName(ROOM)));
+      const exec = args[0] === "exec" && at !== -1 ? args.slice(at + 1) : [];
+      if (args[0] === "stop") for (const go of parked.splice(0)) go();
+      if (exec[0] === "sharednet" && exec[1] === "join") return { code: 0, stdout: JSON.stringify({ member_id: member(name!) }), stderr: "" };
+      if (exec.includes("codex")) {
+        options.onLine?.(JSON.stringify({ type: "thread.started", thread_id: `thread-${name}` }));
+        if (options.input !== undefined) prompts.push(options.input);
+        const turn = bump(turns, name!);
+        if (turn === 1 && name === "codex-1") { add("codex-1", taskMessage("claim", "Parser")); add("codex-1", taskMessage("add", "Lexer")); add("codex-1", "DONE: parser"); }
+        if (turn === 2) add(name!, `DONE: ${name}`);   // the last of the three ends the Goal
+        options.onLine?.(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 0, output_tokens: 10 } }));
+        return { code: 0, stdout: "", stderr: "" };
+      }
+      if (exec[0] === "sharednet" && exec[1] === "wait") {
+        if (name !== "codex-1" && bump(waits, name!) === 1) {
+          await onBoard;
+          return { code: 0, stdout: JSON.stringify({ wake_id: `wk_${name}`, fired: ["after 118s"], from: 1, through: 4, events: [], messages: [] }), stderr: "" };
+        }
+        await new Promise<void>((resolve) => parked.push(resolve));
+        return { code: 137, stdout: "", stderr: "" };
+      }
+      return { code: 0, stdout: "", stderr: "" };
+    };
+    const goal = { message_id: "msg_goal000001", sequence: 1, until: ["said /^DONE\\b/", "after 2h"], started_at: AT, ended_by: null };
+    const client = {
+      async request(method: string, path: string, _token: string, body?: unknown) {
+        if (method === "GET" && path === `/rooms/${ROOM}`) return { room: { id: ROOM, type: "board", state: "open", goal }, memberships: [] };
+        if (method === "GET" && path.startsWith(`/rooms/${ROOM}/wait?`)) {
+          const after = Number(/after=(\d+)/.exec(path)![1]);
+          await new Promise((resolve) => setTimeout(resolve, 1));
+          return { items: lines.filter((line) => line.sequence > after) };
+        }
+        if (method === "POST" && path === `/rooms/${ROOM}/close`) return { room: { state: "closed", goal: { ...goal, ended_by: { ...(body as object), at: AT } } } };
+        return {};
+      },
+    } as unknown as ApiClient;
+    let tick = Date.parse(AT);
+    await runGoal(client, "sni_owner-seat", "snk_owner", {
+      plan: { image: DEFAULT_IMAGE, agents: seats, workspace, cli: { root: "/opt/cli", entry: "src/main.ts" }, codexAuth: { kind: "api-key" }, claudeAuth: null },
+      roomId: ROOM, inviteToken: "rit_invite", goal: "Find and fix the bugs.", goalSequence: 1, until: goal.until, baseUrl: "http://127.0.0.1:3117", out, checkEveryMs: 60_000, quietChecks: true,
+      loop: "self", restMs: 120_000, messageRouting: "mentions-only", saidBy: "all", modules: { ...DEFAULT_MODULES, activityView: "board", taskBoard: "open" },
+    }, { docker, now: () => new Date((tick += 1_000)), sleep: () => new Promise((resolve) => setImmediate(resolve)) });
+
+    expect([turns.get("codex-2"), turns.get("codex-3")]).toEqual([2, 2]);
+    // The wake still starts with the board: the view shows what it shows whatever the routing.
+    expect(prompts.filter((prompt) => prompt.startsWith("The board (from every agent's tool calls")).length).toBe(2);
+    expect(prompts[0]).toContain("Items have numbers, such as T12");
+    expect(prompts[0]).not.toContain("you rest until someone names you");
+    expect(prompts[0]).not.toContain("whoever holds an item it names");
+  });
+});
+
+describe("the own view (--activity-view=own)", () => {
+  const message = (seq: number, who: string, op: "add" | "claim" | "release" | "done" | "join", title: string): BoardMessage => ({ sequence: seq, content: taskMessage(op, title), sender: { member_id: who, name: who } });
+  it("puts everyone on an item alike: a claim of someone's item joins it, anyone on it finishes it, and the next keeps it", () => {
+    const acts = [message(2, "a", "claim", "Parser"), message(3, "b", "claim", "Parser"), message(4, "c", "join", "Parser")];
+    expect(projectTasks(acts, { together: true })[0]).toMatchObject({ owner: "a", helpers: ["b", "c"], status: "claimed" });
+    expect(projectTasks(acts)[0]).toMatchObject({ owner: "a", helpers: ["c"] });   // the whole board's: the second claim is no act
+    expect(projectTasks([...acts, message(5, "c", "done", "Parser")], { together: true })[0]).toMatchObject({ status: "done" });
+    expect(projectTasks([...acts, message(5, "c", "done", "Parser")])[0]).toMatchObject({ status: "claimed" });
+    const handed = projectTasks([...acts, message(5, "a", "release", "Parser")], { together: true })[0]!;
+    expect(handed).toMatchObject({ owner: "b", helpers: ["c"], status: "claimed" });
+    expect(projectTasks([message(2, "a", "claim", "Parser"), message(3, "a", "release", "Parser")], { together: true })[0]).toMatchObject({ owner: null, status: "open" });
+  });
+
+  it("shows a seat its own part only: its items, who else is on them, who else writes their files; with nothing, a few open items", () => {
+    const clock = { now: Date.parse(AT) };
+    const view = new OwnView(team(4), { now: () => clock.now, isClaim: (text) => /^DONE\b/.test(text), workspaces: ["/workspace"] });
+    for (const seat of ["codex-1", "codex-2", "codex-3", "codex-4"]) view.turn(seat, true);
+    view.room(act("codex-1", "claim", "Parser"));
+    view.harness("codex-1", write("/workspace/src/parser.ts"));
+    view.room(act("codex-2", "claim", "Parser"));
+    view.harness("codex-2", write("/workspace/src/parse-tree.ts"));   // its own write, on the item it is on now
+    view.room(act("codex-3", "add", "Lexer"));
+    view.harness("codex-4", write("/workspace/src/parser.ts"));
+    expect(view.digest("codex-2").split("\n")).toEqual([
+      "Your part of the board (from every agent's tool calls and the task acts, not from what anyone said; the whole board is /run/sharednet/board.md):",
+      "1 items being worked on, 1 that nobody is on, 0 done.",
+      "You are on T1 \"Parser\" with codex-1; files src/parser.ts, src/parse-tree.ts",
+      "Also writing your files: codex-4 (T1 src/parser.ts, 0 min ago)",
+    ]);
+    // codex-3 and codex-4 are on no item: T2 is shown to one of them.
+    const shown = rendezvous(2, ["codex-3", "codex-4"])!, other = shown === "codex-3" ? "codex-4" : "codex-3";
+    const offered = view.digest(shown, [{ content: "@all lexer next", sender: { member_id: member("codex-1"), name: "codex-1" } }]).split("\n");
+    expect(offered[2]).toBe("You are on no item. Nobody is on T2 \"Lexer\", shown to you alone: `sharednet task claim 2` puts you on it.");
+    expect(offered.at(-1)).toBe("Posts not handed to you: 1; `sharednet read` shows them.");
+    expect(view.digest(other).split("\n")[2]).toBe("You are on no item.");
+    // What a seat is shown does not grow with the board: fifty more items, the same lines.
+    const lines = view.digest("codex-2").split("\n").length;
+    for (let i = 0; i < 50; i += 1) view.room(act("codex-4", i % 2 ? "claim" : "add", `Item ${i}`));
+    expect(view.digest("codex-2").split("\n")).toHaveLength(lines);
+    // codex-4 is on items now: everything nobody is on is shown to codex-3.
+    expect(view.digest("codex-3")).toContain("Nobody is on T2 \"Lexer\", T3 \"Item 0\", T5 \"Item 2\" and 23 more, shown to you alone");
+    // Done, an item leaves the seat's part.
+    view.room(act("codex-1", "done", "Parser"));
+    expect(view.digest("codex-2")).toContain("You are on no item.");
+    expect(view.json().items[0]).toMatchObject({ status: "done" });
+  });
+
+  it("shows each item nobody is on to one agent on no item, so agents woken together are not sent to the same one", () => {
+    const standing = new Set(["codex-7"]);
+    const view = new OwnView(team(12), { now: () => Date.parse(AT), isClaim: () => false, stands: (seat) => standing.has(seat), workspaces: ["/workspace"] });
+    for (let i = 1; i <= 12; i += 1) view.turn(`codex-${i}`, true);
+    view.room(act("codex-1", "claim", "Held"));
+    for (let i = 0; i < 9; i += 1) view.room(act("codex-2", "add", `Item ${i}`));
+    const count = (seat: string) => {
+      const line = view.digest(seat).split("\n")[2]!;
+      if (!line.startsWith("You are on no item.")) return 0;
+      return [...line.matchAll(/\bT\d+ "/gu)].length + Number(/ and (\d+) more/u.exec(line)?.[1] ?? 0);
+    };
+    const seats = Array.from({ length: 12 }, (_, i) => `codex-${i + 1}`);
+    const shown = () => Object.fromEntries(seats.map((seat) => [seat, count(seat)]));
+    let now = shown();
+    // Every open item is shown exactly once, never to the agent on an item or the one whose claim stands, and to several agents.
+    expect(Object.values(now).reduce((a, b) => a + b, 0)).toBe(9);
+    expect(now["codex-1"]).toBe(0);
+    expect(now["codex-7"]).toBe(0);
+    expect(Object.values(now).filter((n) => n > 0).length).toBeGreaterThan(3);
+    // An agent takes one of its items: the rest of its items move to other agents on no item, still once each.
+    const taker = seats.find((seat) => now[seat]! > 0)!;
+    view.room(act(taker, "claim", view.digest(taker).match(/T\d+ "([^"]+)"/u)![1]!));
+    now = shown();
+    expect(now[taker]).toBe(0);
+    expect(Object.values(now).reduce((a, b) => a + b, 0)).toBe(8);
+    // Its claim no longer standing, codex-7 is shown its share again.
+    standing.clear();
+    expect(Object.values(shown()).reduce((a, b) => a + b, 0)).toBe(8);
+  });
+
+  it("tells a seat of collisions only, finds overlaps by files only, and is a module of its own", () => {
+    const state: BoardState = {
+      at: 1_000,
+      items: [{ id: 1, title: "Fix the parser in src/parser.ts", status: "held", holder: "codex-1", helpers: [], since: 0, moved: 900, files: [{ path: "src/parser.ts", seat: "codex-1", at: 900 }], others: [], note: null }],
+      seats: [{ name: "codex-1", member_id: "i_A", working: true, items: [1] }],
+    };
+    const first = boardNews(state, "codex-1", null, { collisionsOnly: true });
+    const later: BoardState = { ...state, at: 2_000, items: [{ ...state.items[0]!, status: "stalled", helpers: ["codex-3"], others: [{ path: "src/parser.ts", seat: "codex-2", at: 1_500 }] }] };
+    expect(boardNews(later, "codex-1", first.seen, { collisionsOnly: true }).news).toEqual(["codex-2 wrote src/parser.ts, a file of your T1"]);
+    const many: BoardState = { ...state, items: Array.from({ length: 20 }, (_, i) => ({ ...state.items[0]!, id: i + 1, files: [], holder: `codex-${i + 3}`, title: i === 4 ? "Audit the config package" : `Audit the ${["lexer", "parser", "vm", "codegen", "stdlib"][i % 5]} ${i}` })) };
+    expect(overlapping(many, "Inspect config parsing", "codex-1").length).toBe(1);
+    expect(overlapping(many, "Inspect config parsing", "codex-1", { words: false })).toEqual([]);
+    expect(overlapping(state, "Audit src/parser.ts", "codex-9", { words: false })).toMatchObject([{ item: "T1", files: ["src/parser.ts"] }]);
+    expect(parseActivityView("own")).toBe("own");
+    expect(seatEnvironment({ ...DEFAULT_MODULES, activityView: "own", taskBoard: "open" })).toEqual(["-e", "SHAREDNET_TASK_BOARD=open", "-e", "SHAREDNET_ACTIVITY_VIEW=own"]);
+    const rules = roomRules({ seat: parseAgents(["codex"])[0]!, seats: parseAgents(["codex", "codex"]), messageRouting: "mentions-only", modules: { ...DEFAULT_MODULES, activityView: "own", taskBoard: "open" } });
+    expect(rules).toContain(OWN_VIEW_HELP);
+    expect(OWN_VIEW_HELP).toContain("it is never refused");
   });
 });

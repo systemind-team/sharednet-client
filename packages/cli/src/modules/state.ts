@@ -21,16 +21,20 @@ import type { Task } from "../board-controls.ts";
 import { localError } from "../errors.ts";
 
 export type TaskJudge = "off" | "lexical";
-/** `false`: no view. `true`: today's view (turns and tasks). `"runner"`: that and what the runner saw each seat do. `"board"`: the board as the runner keeps it (board-view.ts). */
-export type ActivityView = boolean | "runner" | "board";
+/**
+ * `false`: no view. `true`: today's view (turns and tasks). `"runner"`: that and what the runner saw each seat do. `"board"`: the
+ * board as the runner keeps it (board-view.ts). `"own"`: the same board, of which a seat is shown only its own part, with everyone
+ * on an item alike and no claim refused (board-view.ts `OwnView`).
+ */
+export type ActivityView = boolean | "runner" | "board" | "own";
 export type TaskBoard = "off" | "open";
 
-/** `--activity-view` alone is today's view; `--activity-view=runner` the runner's; `--activity-view=board` the board's. */
+/** `--activity-view` alone is today's view; `--activity-view=runner` the runner's; `--activity-view=board` the board's; `=own` its own part. */
 export function parseActivityView(raw: string | true | undefined): ActivityView {
   if (raw === undefined) return false;
   if (raw === true || raw === "tasks") return true;
-  if (raw === "runner" || raw === "board") return raw;
-  throw localError("invalid_arguments", "--activity-view is given alone, or as --activity-view=runner or --activity-view=board.");
+  if (raw === "runner" || raw === "board" || raw === "own") return raw;
+  throw localError("invalid_arguments", "--activity-view is given alone, or as --activity-view=runner, --activity-view=board or --activity-view=own.");
 }
 
 export function parseTaskBoard(raw: string | undefined): TaskBoard {
@@ -132,3 +136,8 @@ export const TASK_BOARD_HELP = [
   "  sharednet task list               every part, who holds it and its state",
   "How to split the work is yours to decide. Nobody has to use the board, and nothing stops work without a task. Board acts wake nobody.",
 ].join("\n");
+
+/** Whether the runner keeps the board (board-view.ts): the whole board's view and the own view do. */
+export function keepsBoard(view: ActivityView): view is "board" | "own" {
+  return view === "board" || view === "own";
+}
