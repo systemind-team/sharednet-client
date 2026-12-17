@@ -10,6 +10,8 @@
  *   topology     --topology                                      all              topology.ts
  *   protocol     --message-schema                                free             protocol.ts
  *   information  --probe, --probe-every                          none             information.ts
+ *   workspace    --workspaces, --merge-check, --hand-in-check,   shared           workspaces.ts
+ *                --merge-on
  *
  * See docs/harness-modules.md for what each slot is for and what an experiment changes in it.
  */
@@ -18,6 +20,7 @@ import type { MessageSchema } from "./protocol.ts";
 import type { ActivityView, TaskBoard, TaskJudge } from "./state.ts";
 import type { Roster } from "./team.ts";
 import type { Topology } from "./topology.ts";
+import type { Workspaces } from "./workspaces.ts";
 
 export interface HarnessModules {
   taskJudge: TaskJudge;
@@ -29,6 +32,8 @@ export interface HarnessModules {
   roster?: Roster;
   /** Left out: off. */
   taskBoard?: TaskBoard;
+  /** Left out: one workspace every seat shares. */
+  workspaces?: Workspaces;
 }
 
 export const DEFAULT_MODULES: HarnessModules = Object.freeze({
@@ -41,7 +46,7 @@ export const DEFAULT_MODULES: HarnessModules = Object.freeze({
 
 export function isDefaultModules(modules: HarnessModules): boolean {
   return modules.taskJudge === "off" && !modules.activityView && modules.topology.kind === "all" && modules.messageSchema === "free" && modules.probe === null
-    && (modules.roster ?? "names") === "names" && (modules.taskBoard ?? "off") === "off";
+    && (modules.roster ?? "names") === "names" && (modules.taskBoard ?? "off") === "off" && (modules.workspaces?.kind ?? "shared") === "shared";
 }
 
 /** What a run record says about its modules. */
@@ -53,6 +58,7 @@ export function describeModules(modules: HarnessModules): Record<string, unknown
     topology: modules.topology.kind === "islands" ? `islands:${modules.topology.count}` : "all",
     protocol: modules.messageSchema,
     information: modules.probe ? { probe: modules.probe.command, every_ms: modules.probe.everyMs } : null,
+    ...(modules.workspaces?.kind === "own" ? { workspace: { kind: "own", merge_check: modules.workspaces.mergeCheck, ...(modules.workspaces.handInCheck ? { hand_in_check: modules.workspaces.handInCheck } : {}), ...(modules.workspaces.mergeOn ? { merge_on: modules.workspaces.mergeOn } : {}) } } : {}),
   };
 }
 

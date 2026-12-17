@@ -30,7 +30,7 @@ before any of these options existed. A run records what it used in `episode.json
 | Delivery | which posts a resumed seat is given, and what else comes with them | everything new at the start of the turn; more on `sharednet read` | `--mention-gate`, `--topology`, `--activity-view[=runner]` |
 | Board | what a post is, and what a seat may publish | plain posts | `--task-gate`, `--task-judge`, `--task-board`, `--message-schema`, `--type compiled` |
 | Stop | when the run ends | the first `--until` trigger to fire | `--until`, `--said-by`, `--claims`, `--check-every`, `--quiet-checks` |
-| Workspace | where work lands | one shared `/workspace` that every seat writes to | `--workspace` |
+| Workspace | where work lands | one shared `/workspace` that every seat writes to | `--workspace`, `--workspaces`, `--merge-check`, `--hand-in-check`, `--merge-on` |
 
 Options marked new below came with the modules; the others were there before and are listed so
 that every option has one place.
@@ -57,7 +57,7 @@ and staggered starts of the report have no option yet.
 
 ### Activation
 
-- `--message-routing broadcast|mentions|mentions-only|board`: whom a post resumes. With
+- `--message-routing broadcast|mentions|mentions-only|board|view`: whom a post resumes. With
   `mentions-only`, a post that names nobody resumes nobody. New: with `board` (and
   `--activity-view=board`), a post resumes the seats it names and whoever holds an item it names by
   number (`T12`) or by one of the item's files; a holder's posts also resume those helping it, but a
@@ -65,6 +65,12 @@ and staggered starts of the report have no option yet.
   counts them at the next wake. With `--loop self`, a seat that holds and helps nothing rests until
   named while no open item is left over: an open item counts every seat in a turn with nothing of
   its own, and each seat the runner wakes counts at once, so one open item wakes one free seat.
+  New: with `view` (and `--activity-view=own`), a post resumes the seats it names by name and the
+  seats it touches: those on an item it names by number or file, those on an item with its sender,
+  and those that wrote one of the files its sender wrote in the last 10 minutes. Who shares a file
+  comes from the writes the runner saw, not from the items' titles. Every other post, an agent's
+  `@all` included, resumes nobody and stays on the board. The runner's lines reach only whom they
+  name: its `@all` lines everyone, a merge that did not go in only that seat. Resting is left to `--claims standing`, as under `mentions-only`.
 - `--turn-policy cooperative-v1`: every wake ends by asking the seat to finish one bounded piece
   of work, publish it and end its turn, without polling or waiting.
 - New: `--loop self [--rest 2m]`: a seat's next turn also starts when its rest ends, so every
@@ -170,8 +176,51 @@ Not yet: the verifier stop of the report.
 ### Workspace
 
 `--workspace` names the folder every seat shares. Nothing stands between a seat and that folder.
-A landing gate (a candidate is accepted only if a measure does not fall) is not in `goal run`
-yet; tools built on it add their own.
+
+New: `--workspaces own [--merge-check <command>] [--hand-in-check <command>]` gives each seat its own
+copy of that folder, and makes a turn a transaction. A copy is an overlay volume (Docker's `local` driver, so a Linux Docker
+host) over one base, the folder as the run starts, copied once beside it in `<workspace>.seats/`:
+a seat's layer holds only what it changed, and what nobody changed (a build cache, a built tool, the
+`.git` objects) is one copy on disk and in memory for every seat. Warm a cache by putting it in the
+folder before the run. When a seat's turn starts, what has been merged into the shared folder since is merged
+into its copy (a conflict stays in its files, between git's markers, and the turn starts by saying
+so). When the turn ends, the runner commits what the seat changed and merges it into the shared
+folder. A merge that conflicts, or after which `--merge-check` fails in the
+shared folder, is undone and said to that seat alone, by name, so it hears it even while its DONE
+stands; one that goes in is in the shared folder's git history, which every copy takes in. A copy
+takes in only what merged and passed (`refs/sharednet/main`), never a merge still being checked.
+
+A seat does not wait for its merge: what its turn changed is committed, and its next turn can start
+while that commit is still being checked; it hears only of one that did not go in. The turns that ended
+while a check ran are merged together and checked once. When that check fails, main goes back and each
+half goes in by itself, so only the turns that fail by themselves are undone. `refs/sharednet/main` is
+what had passed before: a check that picks its tests by what changed compares with that, not with
+`HEAD^`, and one that runs only some tests should not fail on what fails there too, or a break it
+missed is blamed on every later turn near it.
+
+A turn can be most of a run (12-16, 64 seats for an hour: the first one ended after 17 to 39 minutes),
+and nobody gets anything of it before it ends. With `--merge-on commit` a commit the seat makes during
+its turn is merged then, through the same check (its line in the record has `commit`): the seat says
+with git which piece is whole. The end of the turn merges the rest, and says what did not go in. The
+opening says so in the same place it says when a seat's work is merged.
+
+At the end, a seat's last turn that ended by itself is merged like any other. One the end of the run
+cut short is half done: with `--merge-check` it goes the same way, as the check says whether it may;
+without, it is committed in its copy but not merged. Then `--hand-in-check` runs on the shared folder.
+The merge check runs often, so it has to be quick, and misses things; this one runs once and may take
+as long as it likes. When it fails twice in a row, the last merge it fails after and did not before is
+found and taken out, with the later ones that build on it, and the folder is checked again until it
+passes; as the run left it, it stays `refs/sharednet/ended`. On that second try and while it looks for
+the merge, the command runs with `SHAREDNET_SEARCHING=1` and may look only at what failed the last time; one that can fail only as a whole should not. Each seat's last state is kept
+as `refs/seats/<seat>` in the shared folder's repository; then the volumes and the layers are removed
+(a run that fails before that keeps the layers). The shared
+folder stays where it was, so checks, snapshots and scores read it as before. Every merge is a line
+of `merges.ndjson` in the record: the outcome (`merged`, `nothing`, `conflict`, `unresolved`,
+`check_failed`, `refused`, `cut`; from the hand-in check `undone`, `handed_in`, `never_passed`, or `refused`
+when git could not take a merge out, and the folder stays as the run left it), the
+files, git's or the command's words, the time it waited before its merge, spent in the check, and took
+in all, and how many merges were checked with it (`batch`). Git runs in the checks' container, as the seats' user, so
+the image needs git and the folder must be a git repository with a commit.
 
 ## Presets
 
@@ -203,6 +252,7 @@ with `index.ts` holding their defaults, the run record and the environment a sea
 | `protocol.ts` | `--message-schema` | Board |
 | `information.ts` | `--probe` | Team |
 | `standing.ts` | `--claims standing` | Stop (and Activation for standing seats) |
+| `workspaces.ts` | `--workspaces`, `--merge-check`, `--hand-in-check`, `--merge-on` | Workspace |
 
 ## Rules for adding an option
 

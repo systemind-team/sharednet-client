@@ -126,6 +126,22 @@ export class BoardView extends RunnerView {
     });
   }
 
+  /**
+   * Whether a post touches what the seat is doing: what `--message-routing view` hands it unnamed. The post names one of the
+   * seat's items (its number or one of its files), or comes from someone on one of them, or from someone who wrote, in the
+   * last RECENT_MS, a file the seat wrote too. Who shares a file is found from the writes, not from the items' titles: seats
+   * at the same place often hold differently named items, or none.
+   */
+  touches(seat: string, post: Post): boolean {
+    const from = this.seatOf(post.sender?.name, post.sender?.member_id);
+    if (from === seat) return false;
+    const ids = numbersIn(post.content);
+    if (this.mine(seat).some((task) => this.about(this.itemOf(task.key), ids, post.content) || (from !== null && this.members(task).includes(from)))) return true;
+    const now = this.options.now(), recent = this.recentWrites.filter((write) => now - write.at < RECENT_MS && !write.path.startsWith("/"));
+    const theirs = new Set(recent.filter((write) => write.seat === from).map((write) => write.path));
+    return from !== null && recent.some((write) => write.seat === seat && theirs.has(write.path));
+  }
+
   override digest(you: string, unshown: readonly Post[] = []): string {
     const board = this.json(), now = this.options.now();
     const mine = board.items.filter((item) => item.holder === you || item.helpers.includes(you));

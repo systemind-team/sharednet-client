@@ -333,13 +333,17 @@ describe("reach: forming a group from the account CLI", () => {
     expect(refused.requests).toEqual([]);
   });
 
-  it("takes the four message routings and refuses any other, before anything is sent", async () => {
+  it("takes the five message routings and refuses any other, before anything is sent", async () => {
     const refused = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--message-routing", "loud"], []);
     expect(refused.exitCode).not.toBe(0);
-    expect(refused.stderr.join(" ")).toContain("--message-routing must be broadcast, mentions, mentions-only or board");
+    expect(refused.stderr.join(" ")).toContain("--message-routing must be broadcast, mentions, mentions-only, board or view");
     // Board routing routes by the board view, which keeps the open board.
     const unboarded = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--message-routing", "board"], []);
     expect(unboarded.stderr.join(" ")).toContain("add --activity-view=board");
+    // View routing routes by what each seat is doing, which the own view keeps.
+    const unviewed = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--message-routing", "view"], []);
+    expect(unviewed.stderr.join(" ")).toContain("add --activity-view=own");
+    expect(unviewed.requests).toEqual([]);
     const unopened = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--activity-view=board"], []);
     expect(unopened.stderr.join(" ")).toContain("add --task-board open");
     expect([unboarded.requests, unopened.requests]).toEqual([[], []]);
