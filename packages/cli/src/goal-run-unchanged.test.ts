@@ -38,6 +38,11 @@ import { DEFAULT_IMAGE, containerName, openingPrompt, parseAgents, runGoal, turn
  * Pinned again on 2026-12-10 for D3 as amended: a Codex seat's plugins are off too (`-c features.plugins=false`). With
  * that one argument taken out of each Codex turn, each transcript and the commands are character for character the
  * ones pinned before; the Claude Code run's pin and the prompts' pin did not move.
+ *
+ * Pinned again on 2026-12-17 for one change, asked for by Prometheus's Light team: `--reasoning-effort` is told to Claude Code seats too, as
+ * `CLAUDE_CODE_EFFORT_LEVEL`. Compared call by call with the transcript before: the only difference in the case with a
+ * tuned Codex and a Claude Code seat is `-e CLAUDE_CODE_EFFORT_LEVEL=low` in each of the Claude Code seat's eight
+ * `docker exec` calls. The other cases, which say no effort, did not move.
  */
 
 const ROOM = "rom_AbCdEfGhIj";
@@ -198,7 +203,7 @@ describe("goal run without --resume-from is what it was", () => {
       ["codex:gpt-6.1-sol", "claude-code:sonnet"],
       { codexAuth: { kind: "api-key" }, claudeAuth: "CLAUDE_CODE_OAUTH_TOKEN" },
       { mentionGate: true, taskGate: true, messageRouting: "mentions-only", webSearch: "off", disallowedTools: ["ScheduleWakeup"], turnLimitMs: 600_000, codexModel: { reasoningEffort: "low", contextWindow: 262_144, compactAt: 200_000 } },
-      "1f3907de070723373ec90ca3d08a82465fc9feae65604902663be0ff919e8759",
+      "4e7a866e021978d0d5faf2bacfad73be40a280b15c988bdb0e8293b7c606f2d5",
     ],
     [
       "one Claude Code seat alone, with the activity view",

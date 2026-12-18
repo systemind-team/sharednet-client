@@ -742,7 +742,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   if (parsed.positionals.length !== 1) {
     throw localError(
       "invalid_arguments",
-      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model][=<seat name>] [--agent claude-code|gemini[:model][=<seat name>]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--active-turns <n>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing|literal]] [--seats guests|own] [--reasoning-effort none|minimal|low|medium|high|xhigh] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
+      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model][=<seat name>] [--agent claude-code|gemini[:model][=<seat name>]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--active-turns <n>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing|literal]] [--seats guests|own] [--reasoning-effort none|minimal|low|medium|high|xhigh|max] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
     );
   }
   const agents = parseAgents(parsed.repeated.get("agent") ?? []);
@@ -796,9 +796,13 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   if (contextWindow !== undefined && compactAt !== undefined && compactAt >= contextWindow) {
     throw localError("invalid_arguments", "--compact-at is fewer tokens than --context-window: the history is compacted before it fills the window.");
   }
-  const tuned = [["--reasoning-effort", reasoningEffort], ["--context-window", contextWindow], ["--compact-at", compactAt]].filter(([, value]) => value !== undefined);
+  const tuned = [["--context-window", contextWindow], ["--compact-at", compactAt]].filter(([, value]) => value !== undefined);
   if (tuned.length > 0 && !agents.some((agent) => agent.driver === "codex")) {
     throw localError("invalid_arguments", `${tuned.map(([name]) => name).join(", ")} tell Codex about its model; this run has no codex agent.`);
+  }
+  // Codex and Claude Code are told the effort; a gemini agent is not, so a run of those alone has nobody to tell.
+  if (reasoningEffort !== undefined && !agents.some((agent) => agent.driver === "codex" || agent.driver === "claude-code")) {
+    throw localError("invalid_arguments", "--reasoning-effort is told to codex and claude-code agents; this run has neither.");
   }
   // The Codex agents' model API is named here or it is OpenAI's: nothing in the environment chooses it.
   const modelApi = option(parsed, "model-api");

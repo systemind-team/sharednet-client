@@ -40,7 +40,7 @@ import {
   parseDisallowedTools,
   wakePrompt,
   type DockerRunner,
-  type RunPlan, failedTurnRestMs, failureCause } from "./goal-run.ts";
+  type RunPlan, type ReasoningEffort, claudeEffort, codexEffort, failedTurnRestMs, failureCause } from "./goal-run.ts";
 
 const ROOM = "rom_AbCdEfGhIj";
 const OWNER_KEY = "snk_owner-key-never-in-a-container";
@@ -202,6 +202,8 @@ describe("a turn", () => {
     expect(tuned).toContain("-c model_auto_compact_token_limit=150000");
     expect(turn).not.toContain("model_reasoning_effort");
     expect(turn).not.toContain("model_context_window");
+    // `max` is Codex's highest, xhigh.
+    expect(turnCommand(codex!, null, "off", 1200, null, { reasoningEffort: "max" }).join(" ")).toContain('-c model_reasoning_effort="xhigh"');
     // OpenAI's own API keeps Codex's built-in provider, at the gateway when the run is isolated.
     const openai = turnCommand(codex!, null, "off", 1200, { url: "http://gateway:8080/v1", custom: false }).join(" ");
     expect(openai).toContain('-c openai_base_url="http://gateway:8080/v1"');
@@ -416,6 +418,63 @@ function fakeDocker(answer: (call: DockerCall, command: readonly string[]) => { 
   };
   return { docker, calls };
 }
+
+describe("a run's reasoning effort", () => {
+  it("is Claude Code's effort level and Codex's reasoning effort, max being the most each offers", () => {
+    expect(["none", "minimal", "low", "medium", "high", "xhigh", "max"].map((effort) => claudeEffort(effort as ReasoningEffort))).toEqual(["low", "low", "low", "medium", "high", "xhigh", "max"]);
+    expect(["none", "high", "xhigh", "max"].map((effort) => codexEffort(effort as ReasoningEffort))).toEqual(["none", "high", "xhigh", "xhigh"]);
+  });
+
+  it.each([["claude-code", "max", "-e CLAUDE_CODE_EFFORT_LEVEL=max"], ["claude-code", "minimal", "-e CLAUDE_CODE_EFFORT_LEVEL=low"], ["codex", "max", '-c model_reasoning_effort="xhigh"']] as const)("reaches a %s agent's turn as it takes it (%s)", async (driver, effort, said) => {
+    const out = await temporary();
+    const plan: RunPlan = {
+      image: DEFAULT_IMAGE,
+      agents: parseAgents([driver]),
+      workspace: out,
+      cli: { root: "/opt/cli", entry: "src/main.ts" },
+      codexAuth: driver === "codex" ? { kind: "api-key" } : null,
+      claudeAuth: driver === "claude-code" ? "ANTHROPIC_API_KEY" : null,
+    };
+    const modelDriver = driver === "codex" ? "codex" : "claude";
+    // The turn runs until the Goal ends, as a real one would, so the run takes exactly one.
+    let started!: () => void;
+    const modelStarted = new Promise<void>((resolve) => { started = resolve; });
+    let stop!: () => void;
+    const modelStopped = new Promise<void>((resolve) => { stop = resolve; });
+    const { docker, calls } = fakeDocker(async (call, command) => {
+      if (command[0] === "sharednet" && command[1] === "join") return { stdout: JSON.stringify({ member_id: "i_ModelSeat01" }) };
+      if (command.includes(modelDriver)) {
+        started();
+        await modelStopped;
+        return { code: 137 };
+      }
+      if (call.args[0] === "stop") stop();
+      return {};
+    });
+    const start = Date.parse("2026-10-05T12:00:00.000Z");
+    let tick = start;
+    const goal = { message_id: "msg_goal000001", sequence: 1, until: ["after 60m"], started_at: new Date(start).toISOString(), ended_by: null };
+    const client = {
+      async request(method: string, path: string, _token: string, body?: unknown) {
+        if (method === "GET" && path === `/rooms/${ROOM}`) {
+          await modelStarted;
+          tick = start + 3_600_000;
+          return { room: { id: ROOM, state: "open", goal }, memberships: [] };
+        }
+        if (method === "POST" && path === `/rooms/${ROOM}/close`) return { room: { state: "closed", goal: { ...goal, ended_by: { ...(body as object), at: new Date(tick).toISOString() } } } };
+        return { items: [] };
+      },
+    } as unknown as ApiClient;
+    await runGoal(client, "sni_owner-seat", OWNER_KEY, {
+      plan, roomId: ROOM, inviteToken: INVITE, goal: "Keep working.", goalSequence: 1,
+      until: goal.until, baseUrl: "https://www.sharednet.ai", out, checkEveryMs: 60_000, quietChecks: true, codexModel: { reasoningEffort: effort },
+    }, { docker, now: () => new Date(tick), sleep: async () => undefined });
+    const turn = calls.find((call) => call.args[0] === "exec" && call.args.includes(modelDriver))!;
+    expect(turn.args.join(" ")).toContain(said);
+    // Only the harness that takes it is told: Codex reads no environment for it, Claude Code no flag.
+    expect(turn.args.join(" ")).not.toContain(driver === "codex" ? "CLAUDE_CODE_EFFORT_LEVEL" : "model_reasoning_effort");
+  });
+});
 
 describe("unlimited turns", () => {
   it.each(["codex", "claude-code"])("lets %s run without a turn timeout and still interrupts it when the Goal expires", async (driver) => {

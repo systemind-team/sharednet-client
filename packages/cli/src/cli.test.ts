@@ -583,14 +583,18 @@ describe("reach: forming a group from the account CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  it("refuses what it would tell Codex about its model when it is not something Codex takes, or the run has no codex agent, before anything is sent", async () => {
+  it("refuses what it would tell the agents about their model when it is not something they take, or the run has nobody to tell, before anything is sent", async () => {
     const unknown = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--reasoning-effort", "bogus"], []);
     expect(unknown.exitCode).not.toBe(0);
-    expect(unknown.stderr.join(" ")).toContain("--reasoning-effort is one of none, minimal, low, medium, high, xhigh");
+    expect(unknown.stderr.join(" ")).toContain("--reasoning-effort is one of none, minimal, low, medium, high, xhigh, max");
     expect(unknown.requests).toEqual([]);
-    const claude = await harness(["goal", "run", "TASK.md", "--agent", "claude-code", "--until", "after: 1h", "--reasoning-effort", "medium"], []);
+    // Claude Code is told the effort; the context window is Codex's alone.
+    const claude = await harness(["goal", "run", "TASK.md", "--agent", "claude-code", "--until", "after: 1h", "--context-window", "262144"], []);
     expect(claude.stderr.join(" ")).toContain("this run has no codex agent");
     expect(claude.requests).toEqual([]);
+    const gemini = await harness(["goal", "run", "TASK.md", "--agent", "gemini", "--until", "after: 1h", "--reasoning-effort", "max"], []);
+    expect(gemini.stderr.join(" ")).toContain("--reasoning-effort is told to codex and claude-code agents; this run has neither.");
+    expect(gemini.requests).toEqual([]);
     const window = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--context-window", "200000", "--compact-at", "262144"], []);
     expect(window.stderr.join(" ")).toContain("--compact-at is fewer tokens than --context-window");
     expect(window.requests).toEqual([]);
