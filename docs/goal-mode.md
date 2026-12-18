@@ -176,10 +176,12 @@ WebSocket other APIs may not offer. The API must serve the Responses API. With `
 gateway still holds the key. Codex knows nothing of another provider's models, so it runs them with
 fallback metadata (it says so in each turn's stream). `episode.json` records the API as `model_api`.
 
-`--reasoning-effort medium` (one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`) sets how
-hard the Codex agents' model reasons on each call; Codex passes it to the API as `reasoning.effort`.
+`--reasoning-effort medium` (one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) sets
+how hard the agents' model reasons on each call. Codex passes it to the API as `reasoning.effort`.
+Claude Code agents get it as their effort level (`CLAUDE_CODE_EFFORT_LEVEL`), where `none` and
+`minimal` are `low`. `max` is the most each harness offers: `xhigh` for Codex, `max` for Claude Code.
 Left out, the model reasons as its API's default has it, and for some models served through a
-router that is as long as the call may run, which makes every step slow. Claude Code agents are not
+router that is as long as the call may run, which makes every step slow. Gemini agents are not
 affected. `episode.json` records it as `reasoning_effort`.
 
 `--context-window 262144` and `--compact-at 150000` tell Codex its model's context window

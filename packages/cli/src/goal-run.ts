@@ -752,12 +752,21 @@ export interface CodexBase {
   custom: boolean;
 }
 
-/** How hard a Codex seat's model reasons on each call: Codex passes it to the model API as `reasoning.effort`. */
-export const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"] as const;
+/**
+ * How hard a seat's model reasons on each call. Codex passes it to the model API as `reasoning.effort`; Claude Code
+ * takes it as its effort level (`CLAUDE_CODE_EFFORT_LEVEL`), which has no `none` or `minimal`, so both are `low` there.
+ * `max` is the most each harness offers: Codex's `xhigh`, Claude Code's `max`.
+ */
+export const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
+/** The effort as Codex's `model_reasoning_effort` takes it: its highest is `xhigh`. */
+export const codexEffort = (effort: ReasoningEffort): string => (effort === "max" ? "xhigh" : effort);
+/** The effort as Claude Code's `CLAUDE_CODE_EFFORT_LEVEL` takes it: low, medium, high, xhigh or max. */
+export const claudeEffort = (effort: ReasoningEffort): string => (effort === "none" || effort === "minimal" ? "low" : effort);
 
 /**
- * What a run tells Codex about its seats' model, each passed to Codex as it is. Codex knows these for
+ * What a run tells Codex about its seats' model, each passed to Codex as it is, and the reasoning effort, which
+ * Claude Code's seats are told too (`claudeEffort`). Codex knows these for
  * OpenAI's models; for another provider's it does not, and without a context window it never
  * compacts a long history, so a turn ends once the history outgrows what the API accepts.
  */
@@ -799,7 +808,7 @@ export function turnCommand(seat: AgentSpec, sessionId: string | null, webSearch
     ] : ["-c", `openai_base_url="${codexBase.url}"`];
     // Left unset, a model reasons as its API's default has it, which for some is as long as it may.
     const tuning = [
-      ...(model.reasoningEffort === undefined ? [] : ["-c", `model_reasoning_effort="${model.reasoningEffort}"`]),
+      ...(model.reasoningEffort === undefined ? [] : ["-c", `model_reasoning_effort="${codexEffort(model.reasoningEffort)}"`]),
       ...(model.contextWindow === undefined ? [] : ["-c", `model_context_window=${model.contextWindow}`]),
       ...(model.compactAt === undefined ? [] : ["-c", `model_auto_compact_token_limit=${model.compactAt}`]),
     ];
@@ -1297,6 +1306,8 @@ export async function runGoal(
       ...(home ? ["-e", `HOME=${home}`] : []),
       ...(home && seat?.driver === "codex" ? ["-e", `CODEX_HOME=${home}/.codex`] : []),
       ...(home && seat?.driver === "gemini" ? geminiEnvironment(home) : []),
+      // Claude Code reads its effort level from its environment: a release without the setting runs as it always has.
+      ...(seat?.driver === "claude-code" && input.codexModel?.reasoningEffort !== undefined ? ["-e", `CLAUDE_CODE_EFFORT_LEVEL=${claudeEffort(input.codexModel.reasoningEffort)}`] : []),
       "-e",
       `SHAREDNET_BASE_URL=${seatBase}`,
       ...(seat?.member_id ? ["-e", `SHAREDNET_SEAT=${seat.member_id}`] : []),
