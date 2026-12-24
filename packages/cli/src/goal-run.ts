@@ -753,7 +753,7 @@ export interface CodexBase {
 }
 
 /** How hard a Codex seat's model reasons on each call: Codex passes it to the model API as `reasoning.effort`. */
-export const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh"] as const;
+export const REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 /**
  * `--claude-effort`: the effort level of every Claude Code seat, which Claude Code reads from its environment

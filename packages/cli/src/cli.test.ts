@@ -586,7 +586,7 @@ describe("reach: forming a group from the account CLI", () => {
   it("refuses what it would tell Codex about its model when it is not something Codex takes, or the run has no codex agent, before anything is sent", async () => {
     const unknown = await harness(["goal", "run", "TASK.md", "--agent", "codex", "--until", "after: 1h", "--reasoning-effort", "bogus"], []);
     expect(unknown.exitCode).not.toBe(0);
-    expect(unknown.stderr.join(" ")).toContain("--reasoning-effort is one of none, minimal, low, medium, high, xhigh");
+    expect(unknown.stderr.join(" ")).toContain("--reasoning-effort is one of none, minimal, low, medium, high, xhigh, max");
     expect(unknown.requests).toEqual([]);
     const claude = await harness(["goal", "run", "TASK.md", "--agent", "claude-code", "--until", "after: 1h", "--reasoning-effort", "medium"], []);
     expect(claude.stderr.join(" ")).toContain("this run has no codex agent");
