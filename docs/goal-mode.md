@@ -176,7 +176,7 @@ WebSocket other APIs may not offer. The API must serve the Responses API. With `
 gateway still holds the key. Codex knows nothing of another provider's models, so it runs them with
 fallback metadata (it says so in each turn's stream). `episode.json` records the API as `model_api`.
 
-`--reasoning-effort medium` (one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`) sets how
+`--reasoning-effort medium` (one of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) sets how
 hard the Codex agents' model reasons on each call; Codex passes it to the API as `reasoning.effort`.
 Left out, the model reasons as its API's default has it, and for some models served through a
 router that is as long as the call may run, which makes every step slow. Claude Code agents are not
