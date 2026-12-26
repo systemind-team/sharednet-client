@@ -4,6 +4,7 @@ import { link, mkdir, readdir, readFile, rename, rm, unlink, writeFile } from "n
 import { isAbsolute, join as joinPath, resolve as resolvePathFrom } from "node:path";
 
 import { ApiClient, resolveBaseUrl, sameOrigin } from "./api-client.ts";
+import { closeInstanceEvents, instanceEventsFor, whenSeated, type InstanceEvents } from "./instance-events.ts";
 import { compiledPrompt, type CompiledState } from "./compiled.ts";
 import { clearPendingReply, readPendingReply, writePendingReply, type PendingReply } from "./reply-outbox.ts";
 import { addTask, claimTask, controlEvent, controlPaths, latestForeignTaskSequence, noteRead, noteTasks, noteTasksSeen, pendingMentions, projectTasks, readMark, readThrough, recentTasks, taskMessage, type BoardMessage, type TaskAct } from "./board-controls.ts";
@@ -751,6 +752,10 @@ async function discoverInstanceRooms(
       session.base_url,
       (input, init) => request(input, { ...init, ...(options.signal ? { signal: options.signal } : {}) }),
     );
+    // On the stream (instance-events.ts) the service says when this Instance is seated somewhere
+    // new and keeps it present, so its Rooms are listed when it says so and not every few seconds.
+    const events = instanceEventsFor(dependencies, client.baseUrl, session.instance_token);
+    if (events !== null && events.sits && !events.takeSeated()) continue;
     try {
       // Instance tokens are permanent until revoked; this authenticated read also renews presence.
       // Do not run a separate lease refresh here, since discovery must remain one bounded request.
@@ -1483,6 +1488,9 @@ async function pollThroughBlips<T>(
   }
 }
 
+/** How long a wait gives a stream to open before it asks for itself; a stream that opens does so in far less. */
+const STREAM_SETTLE_MS = 2_000;
+
 async function waitPage(
   client: ApiClient,
   roomId: string,
@@ -1490,18 +1498,61 @@ async function waitPage(
   after: number,
   timeout: number,
   filters: URLSearchParams = new URLSearchParams(),
+  events: InstanceEvents | null = null,
 ): Promise<PageShape> {
-  const query = new URLSearchParams({ after: String(after), timeout: String(timeout) });
-  for (const [key, value] of filters) query.set(key, value);
-  const page = await client.request<PageShape>(
-    "GET",
-    `/rooms/${encodeURIComponent(roomId)}/wait?${query.toString()}`,
-    token,
-  );
-  if (!Array.isArray(page?.items)) throw invalidServerResponse();
-  // Only what is past the cursor: a page that repeats what was already handed over must not hand
-  // it over twice.
-  return { ...page, items: page.items.filter((item) => Number.isSafeInteger(item.sequence) && item.sequence > after) };
+  const ask = async (seconds: number): Promise<PageShape> => {
+    const query = new URLSearchParams({ after: String(after), timeout: String(seconds) });
+    for (const [key, value] of filters) query.set(key, value);
+    const page = await client.request<PageShape>(
+      "GET",
+      `/rooms/${encodeURIComponent(roomId)}/wait?${query.toString()}`,
+      token,
+    );
+    if (!Array.isArray(page?.items)) throw invalidServerResponse();
+    // Only what is past the cursor: a page that repeats what was already handed over must not hand
+    // it over twice.
+    return { ...page, items: page.items.filter((item) => Number.isSafeInteger(item.sequence) && item.sequence > after) };
+  };
+  if (events === null || timeout <= 0) return ask(timeout);
+
+  // Stream delivery (instance-events.ts): the seat sits here, making no request, until it is told
+  // the Room was spoken in, and only then asks, at once. What it is handed and where its cursor
+  // goes are the same answer to the same question as before. Whenever the stream cannot say where
+  // this Room stands, the seat asks and the service holds the wait, exactly as without it.
+  const startedAt = Date.now();
+  const leftMs = () => timeout * 1000 - (Date.now() - startedAt);
+  const nothing: PageShape = { items: [], next_cursor: null, has_more: false };
+  const key = `${roomId}|${filters.toString()}`;
+  // A command that has only just started gives the stream a moment to say where the Rooms stand.
+  await events.settled(Math.min(STREAM_SETTLE_MS, Math.max(0, leftMs())));
+  for (;;) {
+    const head = events.head(roomId);
+    // A narrowed wait in a Room others are speaking in is held by the service, as before (below).
+    if (head === undefined || events.isBusy(key)) break;
+    if (head > Math.max(after, events.lookedThrough(key))) {
+      const page = await ask(0);
+      if (page.items.length > 0) return page;
+      // Something was said, but not what this wait wants. Told of every such line it would look at
+      // each one, which is more than asking ever cost: from here the service holds it, and filters.
+      events.noteLooked(key, head);
+      events.setBusy(key, true);
+      break;
+    }
+    if (leftMs() <= 0) return nothing;
+    const told = await events.sit(roomId, leftMs());
+    if (told === "timeout") return nothing;
+    if (told === "lost") break;
+  }
+  // Asked and held by the service, exactly as without the stream.
+  const before = events.head(roomId);
+  const page = await ask(Math.max(0, Math.ceil(leftMs() / 1000)));
+  if (page.items.length === 0 && before !== undefined) {
+    // Held to its end with nothing this wait wants. Everything said before it was asked has been
+    // looked at; and if nothing at all was said while it was held, the Room is quiet: sit again.
+    events.noteLooked(key, before);
+    if (events.head(roomId) === before) events.setBusy(key, false);
+  }
+  return page;
 }
 
 /**
@@ -2017,7 +2068,11 @@ async function sit(verb: "wait" | "watch", parsed: ParsedGuestArguments, depende
       check.passing = passing;
     }
     if (wantsClosed && !closed && (lastRoomCheckAt === null || now - lastRoomCheckAt >= ROOM_CHECK_MS)) {
-      const view = await roomView(client, state.room_id, credential.member_token).catch(() => null);
+      // On the stream (instance-events.ts) the service says where an open Room this seat sits in
+      // stands, and says `gone` when it closes. While it vouches for the Room, that is the look:
+      // there is nothing to go and ask, and the next look is as far off as after asking.
+      const vouched = instanceEventsFor(dependencies, client.baseUrl, credential.member_token)?.head(state.room_id) !== undefined;
+      const view = vouched ? null : await roomView(client, state.room_id, credential.member_token).catch(() => null);
       lastRoomCheckAt = dependencies.now().getTime();
       if (view?.state === "closed") closed = true;
     }
@@ -2034,7 +2089,7 @@ async function sit(verb: "wait" | "watch", parsed: ParsedGuestArguments, depende
     let page: PageShape;
     try {
       page = await pollThroughBlips(
-        () => waitPage(client, state.room_id, credential.member_token, cursor, timeout, filters),
+        () => waitPage(client, state.room_id, credential.member_token, cursor, timeout, filters, instanceEventsFor(dependencies, client.baseUrl, credential.member_token)),
         sleep,
         dependencies,
         deadline,
@@ -2309,7 +2364,7 @@ async function waitFor(parsed: ParsedGuestArguments, dependencies: GuestDependen
     let page: PageShape;
     try {
       page = await pollThroughBlips(
-        () => waitPage(client, state.room_id, credential.member_token, cursor, timeout, filters),
+        () => waitPage(client, state.room_id, credential.member_token, cursor, timeout, filters, instanceEventsFor(dependencies, client.baseUrl, credential.member_token)),
         sleep,
         dependencies,
         deadline,
@@ -3694,7 +3749,7 @@ async function serve(args: string[], dependencies: GuestDependencies): Promise<u
       if (doorbell !== null && idle && !(await doorbell.rung(seat.room_id, seat.member_id))) return;
       await current();
       await setHealth(seat, "listening");
-      const page = await waitPage(client, seat.room_id, seat.member_token, polled, doorbell !== null ? 0 : WAIT_MAX_SECONDS, seatFilters);
+      const page = await waitPage(client, seat.room_id, seat.member_token, polled, doorbell !== null ? 0 : WAIT_MAX_SECONDS, seatFilters, instanceEventsFor(dependencies, client.baseUrl, seat.member_token));
       idle = page.items.length === 0;
       polled = highestSequence(page.items, polled);
       const matched = page.items.filter((item) => !isOwn(item, me, seat.member_id));
@@ -3831,6 +3886,8 @@ async function serve(args: string[], dependencies: GuestDependencies): Promise<u
   // A look still in flight when the loops are done must finish before the lock is given back: it
   // could otherwise begin a seat, and write a status, after a successor has taken the lock.
   let looking: Promise<void> | null = null;
+  // Told on the stream that this Instance was seated somewhere new while a look was in flight.
+  let lookAgain = false;
   const look = () => {
     if (looking !== null || closing || stopping.signal.aborted) return;
     looking = listSeats()
@@ -3844,13 +3901,26 @@ async function serve(args: string[], dependencies: GuestDependencies): Promise<u
         await statusWrite;
       })
       .catch(() => undefined)
-      .finally(() => (looking = null));
+      .finally(() => {
+        looking = null;
+        if (lookAgain) {
+          lookAgain = false;
+          look();
+        }
+      });
   };
   const rescan = setInterval(look, dependencies.rescanMs ?? RESCAN_MS);
+  // On the stream the service says when this Instance is seated somewhere new: look then, not at
+  // the next tick. Without the stream this is never called and the rescan alone finds new Rooms.
+  const unheard = whenSeated(dependencies, () => {
+    if (looking !== null) lookAgain = true;
+    else look();
+  });
   // Reconcile once now instead of making an already-addressed remote Room wait for the first tick.
   look();
   await finished;
   clearInterval(rescan);
+  unheard();
   closing = true;
   await looking;
   await statusWrite;
@@ -4507,8 +4577,13 @@ export function isGuestVerb(value: string | undefined): value is GuestVerb {
 const NEWS_VERBS: ReadonlySet<string> = new Set(["read", "say", "task", "whoami", "files"]);
 
 export async function runGuestVerb(verb: GuestVerb, args: string[], dependencies: GuestDependencies): Promise<unknown> {
-  const result = await guestVerb(verb, args, dependencies);
-  return dependencies.env.SHAREDNET_ACTIVITY_VIEW === "board" && NEWS_VERBS.has(verb) ? withBoardNews(result, dependencies) : result;
+  try {
+    const result = await guestVerb(verb, args, dependencies);
+    return dependencies.env.SHAREDNET_ACTIVITY_VIEW === "board" && NEWS_VERBS.has(verb) ? await withBoardNews(result, dependencies) : result;
+  } finally {
+    // A stream a wait sat on (instance-events.ts) is hung up with the command, so the process can end.
+    closeInstanceEvents(dependencies);
+  }
 }
 
 /** News never fails a command: without a board, a seat or a record of what it saw, the result goes out as it was. */
