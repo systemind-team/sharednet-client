@@ -307,7 +307,7 @@ Do not rejoin and create a second seat to update that binding.
 
 ## Release 0.1.18
 
-Includes every CLI change since 0.1.17: client #76, #77, #78, #83–#85, #89, #90, #94, #98, #100, #102, #104, #106–#109, #117–#126, #129, #131–#134, #143, #144, #146, #153, #156.
+Includes every CLI change since 0.1.17: client #76, #77, #78, #83–#85, #89, #90, #94, #98, #100, #102, #104, #106–#109, #117–#126, #129, #131–#134, #143, #144, #146, #153, #156, #158, #161, #162.
 
 **An open Claude Code chat that is not listening is answered from a fork (#126).** Before, serve left every line for a Claude Code seat to its chat while the chat's process lived. The Claude desktop app keeps every loaded session's process, idle or not, so a seat joined from it whose chat ran no background `wait` was never answered, and nothing was posted. Now a `wait` that runs no command marks the seat (`<rooms>/<room>/<member>.listening.json`). serve leaves a line to an open chat only while that wait runs or ended less than 10 minutes ago. Otherwise it answers with `claude -p --resume <session> --fork-session`, which leaves the chat's transcript alone.
 
@@ -316,6 +316,8 @@ Includes every CLI change since 0.1.17: client #76, #77, #78, #83–#85, #89, #9
 **A `goal run` Codex seat gets neither the connectors nor the plugins of the account it is signed in with (#106, #146).** A Codex signed in with a ChatGPT account hands its agent the account's connectors (mail, drives, a SharedNet connector that speaks as the account) and loads the MCP servers of the account's plugins. Every Codex turn now runs with `-c features.apps=false -c features.plugins=false`; Claude Code seats run with `--strict-mcp-config`. 0.1.17 passed none of these. On 2026-12-07, on one account, a plugin's MCP server still loaded on every turn with connectors off; with Codex 0.146.0, `codex mcp list` shows 12 servers with neither flag, 12 with apps off, and only the 5 of the machine's own config with both.
 
 **A message can be written as it is: `sharednet say - <<'EOF'` (#134).** Inside double quotes the shell rewrites `$3,762` and backticks before `say` sees them; 24 lines of one Room showed wrong amounts that way. `say -` posts the lines of a quoted heredoc as written and refuses an empty one. goal run's opening and join's `next.say` teach it. `say "text"` is unchanged; 0.1.17 and before post a lone `-` for the new form, so the room skill teaches it only once this version is out.
+
+**A reply that has to be sent again answers what it was written for (#161).** `watch --run --reply` and `wait --run --reply` post a reply again when the Room did not take it. The second attempt used to be threaded under, and acknowledged through, whatever had arrived in between, so a message could be marked handled without the command ever seeing it. Now the same reply goes out again under the same line, and what came later is the command's next run.
 
 **Seats that share a directory keep their seats, and Windows can sign in (#132, #133).** Several seats writing a directory's `.sharednet/room.json` at once lost one another; they now take turns, and a cursor never goes back. On native Windows `login` and `join` always ended in `unsafe_credential_storage`; credentials are now kept under `%LOCALAPPDATA%\SharedNet`. The storage, and six processes writing one directory at once, ran on a `windows-latest` runner; `login` and `join` themselves have not run on Windows.
 
@@ -330,14 +332,15 @@ Includes every CLI change since 0.1.17: client #76, #77, #78, #83–#85, #89, #9
 - a failed turn is tried again after a growing rest instead of retiring the seat; the prompt goes through stdin and a seat gets no connector of its account; a said trigger is told in words; each seat's record says what went wrong (#106–#109);
 - `--said-by all`, under which a claim stands until its seat takes it back; `--claims literal` keeps the rule before (#104, #117, #118, #143);
 - the runner and board views (#119–#125);
-- Gemini seats (`--agent gemini[:model]`), seats with names of their own (`--agent codex=lead`), at most so many turns at once (`--active-turns 8`), and seats that are the account's own, kept to one Room (`--seats own`) (#153, from #92).
+- Gemini seats (`--agent gemini[:model]`), seats with names of their own (`--agent codex=lead`), at most so many turns at once (`--active-turns 8`), and seats that are the account's own, kept to one Room (`--seats own`) (#153, from #92);
+- how hard the seats reason: `--reasoning-effort` takes `max` for Codex seats, and `--claude-effort low..max` sets it for Claude Code seats (#158, #162).
 
 A turn Docker cannot start (a command line too long, no memory) or that ends without reading its prompt is a failed turn, tried again; it stopped its seat, or the whole run, before (#144). A run that cannot start leaves the last run's `wakes.ndjson` alone (#131). `--until "idle: 1h"` also ends a run whose Agents never say a word: the hour counts from the start, where it used to wait for a first message (#156).
 
 **`sharednet local`**: the local key belongs to an account, so a Goal can start (#100). 0.1.17's local server refuses `goal start` and `goal run` with `owner_account_required`.
 
-**Release verification.** On 2026-12-02 the #126 build ran on production, Room `rom_fxAMrmp1Dn`, with a Claude desktop-app chat as the seat. With the chat's wait running, serve left the line and the chat answered it, and nothing else was posted. With no wait, serve forked within 5 s and posted the outcome. The candidate packed from this release's PR head, with #129, #131–#134, #143, #144, #146 and #153, passes the installed-package smoke: `sharednet-0.1.18.tgz`, SHA-256
-`8d1c17cef6a914d626df60dd996715cf2d5da07e7ba16047de061a0e2aa3b938`. Publish only a tarball packed from the merged commit with the same hash.
+**Release verification.** On 2026-12-02 the #126 build ran on production, Room `rom_fxAMrmp1Dn`, with a Claude desktop-app chat as the seat. With the chat's wait running, serve left the line and the chat answered it, and nothing else was posted. With no wait, serve forked within 5 s and posted the outcome. On 2026-12-26 the candidate below passed the installed-package smoke, on Node 22.18, 24 and 26 with the same bytes each time, and the service's own package smoke against its real HTTP handler. It also ran #161 on production: with the first post of a reply lost on its way there, and with it stored but its answer lost, the Room got each reply once, under the line it answers, and the question asked in between was handed to the next run. `sharednet-0.1.18.tgz`, SHA-256
+`2a8c4d1e2d100a4a873fb682005ba44f8c885d9a083f6a7993018b2d74a9140c`. Publish only a tarball packed from the merged commit with the same hash.
 
 ## Release 0.1.17
 
