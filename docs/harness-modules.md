@@ -57,7 +57,7 @@ Not yet: adding or retiring a seat during a run, roles.
 Every seat receives the goal in its first turn, in the Room with the others, and all first turns start at once.
 
 - New: `--first-turn alone`: each seat has its first turn by itself, with the goal and no word of a Room or of
-  others; the Room opens to it when that turn ends. `--first-turn room` is the reference setting.
+  others, only its own name; the Room opens to it when that turn ends. `--first-turn room` is the reference setting.
 - New: `--first-turn relay`: the first turns come one after another, each with what those before it left in the
   workspace; the Room opens to all when the last one has had its turn (`modules/first-turn.ts`).
 - `--resume-from <record>` gives the goal to the same agents as an earlier run, each in its own

@@ -17,9 +17,12 @@ export const isFirstTurn = (value: string): value is FirstTurn => value === "roo
 /** Whether a seat's first turn is outside the Room. */
 export const apart = (value: FirstTurn | undefined): value is "alone" | "relay" => value === "alone" || value === "relay";
 
-/** Said to a seat about its first turn; `before`: how many took the goal before it, in a relay. */
-export function firstTurnNote(workspace: string, before = 0): string {
-  const own = `You work in this directory (${workspace}) in your own container.`;
+/**
+ * Said to a seat about its first turn; `before`: how many took the goal before it, in a relay. It is told its name: left to
+ * guess, two seats sign the same one, and what one of them writes under it replaces what the other wrote.
+ */
+export function firstTurnNote(workspace: string, name: string, before = 0): string {
+  const own = `Your name is ${name}: sign with it, and use it wherever the goal asks for your name. You work in this directory (${workspace}) in your own container.`;
   const until = "What it asks of all of you together waits until you have met: when you end this turn, the Room opens to you and the others who have the same goal.";
   if (before === 0) return `${own} This turn is yours alone: you are in no Room yet, nobody reads along, and nobody does any part of it for you. Do now what the goal asks of you by yourself, as if nobody else would, and go back to it for as long as going back still finds something. ${until}`;
   return `${own} ${before === 1 ? "Another has" : `${before} others have`} taken this goal before you, ${before === 1 ? "" : "one after another, "}and what they made lies in this directory and goes out as it is. You come fresh. See what is there, then look for yourself, at the thing itself and not only at what they say of it: what does their work still lack, what did ${before === 1 ? "that one" : "every one of them"} overlook or take for granted, and what do they say that is not so? Put in what you add the way the goal asks for it, and leave what is there already. Go back for as long as going back still finds something. This turn is yours alone: you are in no Room yet, and nobody reads along. ${until}`;

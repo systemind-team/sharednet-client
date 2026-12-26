@@ -1503,10 +1503,12 @@ describe("a first turn alone (--first-turn alone)", () => {
   const input = { seat: seats[0]!, seats, roomId: ROOM, goal: "Make the tests pass.", goalSequence: 1, until: ["said DONE", "after 1h"] };
 
   it("tells a seat the goal and nothing of who else is there, and opens the Room without saying the goal again", () => {
-    const first = alonePrompt({ goal: input.goal });
+    const first = alonePrompt({ goal: input.goal, name: input.seat.name });
     expect(first).toContain("Make the tests pass.");
     expect(first).toContain("This turn is yours alone");
-    for (const word of ["codex-1", "codex-2", ROOM, "sharednet say", "DONE"]) expect(first).not.toContain(word);
+    // Its own name it is told: left to guess, two seats sign the same one and overwrite each other's file.
+    expect(first).toContain("Your name is codex-1");
+    for (const word of ["codex-2", ROOM, "sharednet say", "DONE"]) expect(first).not.toContain(word);
 
     const opened = openingPrompt({ ...input, firstTurn: "alone" });
     expect(opened).toContain("The Room is open to you now.");
@@ -1555,7 +1557,7 @@ describe("a first turn alone (--first-turn alone)", () => {
     const mine = calls.filter(call => call.args.includes(seat1));
     const turns = mine.filter(call => call.args.includes("claude"));
     expect(turns).toHaveLength(2);
-    expect(turns[0]!.input).toBe(alonePrompt({ goal: "Read it all." }));
+    expect(turns[0]!.input).toBe(alonePrompt({ goal: "Read it all.", name: "claude-code-1" }));
     expect(turns[1]!.input).toContain("The Room is open to you now.");
     const between = mine.slice(mine.indexOf(turns[0]!), mine.indexOf(turns[1]!));
     expect(between.some(call => call.args.includes("wait"))).toBe(false);

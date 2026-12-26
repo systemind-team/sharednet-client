@@ -688,8 +688,8 @@ export function openingPrompt(input: { seat: AgentSpec; seats: Array<AgentSpec &
  * of others at work on the same thing stops sooner than one that is alone with it, and N of them
  * then find what one would have. The whole opening, without the goal, follows when this turn has ended.
  */
-export function alonePrompt(input: { goal: string; before?: number }): string {
-  return ["The goal:", "<goal>", input.goal.trim(), "</goal>", "", firstTurnNote(CONTAINER_WORKSPACE, input.before)].join("\n");
+export function alonePrompt(input: { goal: string; name: string; before?: number }): string {
+  return ["The goal:", "<goal>", input.goal.trim(), "</goal>", "", firstTurnNote(CONTAINER_WORKSPACE, input.name, input.before)].join("\n");
 }
 
 /**
@@ -1700,7 +1700,7 @@ export async function runGoal(
       let prompt = openingPrompt({ seat, seats: records, roomType: input.roomType, roomId: input.roomId, goal: input.goal, goalSequence: input.goalSequence, until: input.until, mentionGate: input.mentionGate, taskGate: input.taskGate, messageRouting, turnPolicy, modules, ...selfLoop, ...(saidBy === "all" ? { saidBy } : {}), ...(board ? { claims } : {}), ...(alone ? { firstTurn: input.firstTurn } : {}) });
       // `--first-turn alone`: the Room's opening waits until the seat has taken the goal by itself.
       let entering: string | null = null;
-      if (alone) [entering, prompt] = [prompt, alonePrompt({ goal: input.goal, before })];
+      if (alone) [entering, prompt] = [prompt, alonePrompt({ goal: input.goal, name: seat.name, before })];
       // A seat taken up again resumes its own session with the new goal and what has changed; a seat
       // that starts fresh in such a run gets the whole opening, and is told the swarm has worked before.
       let taken = resume?.seats.get(seat.name) ?? null;
