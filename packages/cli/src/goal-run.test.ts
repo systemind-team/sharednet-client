@@ -1173,6 +1173,45 @@ describe("an isolated run", () => {
   });
 });
 
+describe("a workspace the image's user cannot write", () => {
+  /** prepareRun over a workspace that belongs to `owner`, with a Docker in which only `writers` can write it. */
+  async function prepared(owner: { uid: number; gid: number } | null, writers: string[], agentUser?: string) {
+    const home = await temporary();
+    await mkdir(join(home, "cli", "src"), { recursive: true });
+    await writeFile(join(home, "cli", "package.json"), "{}");
+    const said: string[] = [];
+    const { docker, calls } = fakeDocker(({ args }) => ({ code: !args.includes("test") || writers.includes(args[args.indexOf("--user") + 1]!) ? 0 : 1 }));
+    const input = { agents: parseAgents(["codex"]), image: null, workspace: home, home, entry: join(home, "cli", "src", "main.ts"), env: { OPENAI_API_KEY: "sk-test" }, ...(agentUser === undefined ? {} : { agentUser }) };
+    const plan = prepareRun(input, docker, (line) => said.push(line), async () => undefined, async () => owner);
+    return { plan, said, asked: () => calls.filter((call) => call.args.includes("test")).map((call) => call.args), home };
+  }
+
+  it("is worked in as its owner, and the run says so", async () => {
+    const run = await prepared({ uid: 1002, gid: 1001 }, ["1002:1001"]);
+    expect(await run.plan).toMatchObject({ agentUser: "1002:1001" });
+    expect(run.said.join("")).toContain("the Agents run as its owner, 1002:1001");
+    // Asked with the workspace mounted as the run will mount it, and nothing else within reach.
+    expect(run.asked()[0]).toEqual(["run", "--rm", "--network", "none", "--user", "node", "--volume", `${run.home}:/workspace`, "--entrypoint", "test", DEFAULT_IMAGE, "-w", "/workspace"]);
+  });
+
+  it("keeps the image's user wherever that user can write, and asks nothing when the workspace is its own or a user is named", async () => {
+    const mapped = await prepared({ uid: 501, gid: 20 }, ["node"]);
+    expect(await mapped.plan).toMatchObject({ agentUser: "node" });
+    expect(mapped.said).toEqual([]);
+    for (const [owner, named] of [[{ uid: 1000, gid: 1000 }, undefined], [null, undefined], [{ uid: 1002, gid: 1001 }, "agent"]] as const) {
+      const run = await prepared(owner, [], named);
+      expect(await run.plan).toMatchObject({ agentUser: named ?? "node" });
+      expect(run.asked()).toEqual([]);
+    }
+  });
+
+  it("is refused before a Room exists when nobody but root could write it", async () => {
+    for (const [owner, writers] of [[{ uid: 0, gid: 0 }, ["0:0"]], [{ uid: 1002, gid: 1001 }, []]] as const) {
+      await expect((await prepared(owner, [...writers])).plan).rejects.toMatchObject({ code: "workspace_not_writable" });
+    }
+  });
+});
+
 describe("an image of your own", () => {
   it("is prepared for a user that can be named, and the default image keeps its own", async () => {
     const home = await temporary();

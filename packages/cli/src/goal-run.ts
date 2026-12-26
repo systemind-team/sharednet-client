@@ -13,7 +13,7 @@ import { TASK_HELP, MENTION_HELP, TASK_PROFILE, TASK_HOOK, TASK_HOOK_SETTINGS } 
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { appendFile, chmod, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { appendFile, chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
 
 import type { ApiClient } from "./api-client.ts";
@@ -264,6 +264,8 @@ WORKDIR /workspace
 `;
 
 const AGENT_USER = "node";
+/** `node` in the default image and in every official Node image. */
+const AGENT_UID = 1000;
 const AGENT_USER_PATTERN = /^(?:[a-z_][a-z0-9_-]{0,31}|[0-9]{1,10}(?::[0-9]{1,10})?)$/;
 const CONTAINER_WORKSPACE = "/workspace";
 const CONTAINER_HOMES = "/home/agents";
@@ -457,15 +459,39 @@ export function cliPackage(entry: string): { root: string; entry: string } {
   throw localError("invalid_local_state", "The SharedNet CLI's own package could not be found, so it cannot be handed to the Agents.");
 }
 
+type Owner = { uid: number; gid: number };
+const ownerOf = (path: string): Promise<Owner | null> => stat(path).then(({ uid, gid }) => ({ uid, gid }), () => null);
+
 /**
- * Everything goal run needs before it creates anything: Docker, the image, and a way for each
- * driver to sign in. A run that would fail half-way is refused here instead.
+ * Who the Agents and the checks run as when nobody is named: the image's own user, unless it cannot write the
+ * workspace. A mounted directory keeps its owner on Linux, so uid 1000 cannot write another user's, and the first
+ * seat, which keeps its Room file there, could not even join. The Agents then run as the workspace's owner. Docker
+ * says what can be written: Docker Desktop maps owners, and there every workspace can.
+ */
+async function workspaceUser(workspace: string, image: string, docker: DockerRunner, log: (line: string) => void, owner: Owner | null): Promise<string> {
+  if (owner === null || owner.uid === AGENT_UID) return AGENT_USER;
+  const writes = async (user: string) =>
+    (await docker(["run", "--rm", "--network", "none", "--user", user, "--volume", `${workspace}:${CONTAINER_WORKSPACE}`, "--entrypoint", "test", image, "-w", CONTAINER_WORKSPACE])).code === 0;
+  if (await writes(AGENT_USER)) return AGENT_USER;
+  const user = `${owner.uid}:${owner.gid}`;
+  // Not as root: Claude Code refuses to work unattended as root, and root's files are rarely meant for a team.
+  if (owner.uid === 0 || !(await writes(user))) {
+    throw localError("workspace_not_writable", `The Agents run as ${AGENT_USER} (uid ${AGENT_UID}), who cannot write ${workspace}. Use a directory that belongs to you, or name another user with --agent-user.`);
+  }
+  log(`goal: the image's user cannot write ${workspace}, so the Agents run as its owner, ${user}\n`);
+  return user;
+}
+
+/**
+ * Everything goal run needs before it creates anything: Docker, the image, a workspace the Agents can
+ * write, and a way for each driver to sign in. A run that would fail half-way is refused here instead.
  */
 export async function prepareRun(
   input: { agents: AgentSpec[]; image: string | null; workspace: string; env: Record<string, string | undefined>; home: string; entry: string; agentUser?: string | null; isolate?: boolean; modelApi?: string | null },
   docker: DockerRunner,
   log: (line: string) => void,
   pause: (ms: number) => Promise<void> = (ms) => new Promise((resolvePause) => setTimeout(resolvePause, ms)),
+  owner: (path: string) => Promise<Owner | null> = ownerOf,
 ): Promise<RunPlan> {
   const gemini = input.agents.some((agent) => agent.driver === "gemini");
   if (gemini && input.isolate) throw localError("invalid_arguments", "A gemini Agent cannot be isolated yet: the run's gateway has no way to Google's model API.");
@@ -473,8 +499,7 @@ export async function prepareRun(
   if ((await docker(["info", "--format", "{{.ServerVersion}}"])).code !== 0) {
     throw localError("docker_unavailable", "goal run starts the Agents in Docker containers; start Docker, then run it again.");
   }
-  const agentUser = input.agentUser ?? AGENT_USER;
-  if (!AGENT_USER_PATTERN.test(agentUser)) throw localError("invalid_arguments", `--agent-user ${agentUser}: that is not a user name or uid.`);
+  if (input.agentUser != null && !AGENT_USER_PATTERN.test(input.agentUser)) throw localError("invalid_arguments", `--agent-user ${input.agentUser}: that is not a user name or uid.`);
   const image = input.image ?? (gemini ? GEMINI_IMAGE : DEFAULT_IMAGE);
   // Docker Desktop waking from idle can answer `info` before it can see its images: ask again before building.
   let present = false;
@@ -488,6 +513,7 @@ export async function prepareRun(
     const built = await docker(["build", "-t", image, "-"], { input: AGENT_DOCKERFILE });
     if (built.code !== 0) throw localError("image_build_failed", `The Agents' image could not be built: ${built.stderr.trim().split("\n").slice(-3).join(" ")}`);
   }
+  const agentUser = input.agentUser ?? (await workspaceUser(input.workspace, image, docker, log, await owner(input.workspace)));
   // An image made before Gemini seats existed has no `gemini`, and each of its turns would fail: asked here, without a key or a network.
   if (gemini && (await docker(["run", "--rm", "--network", "none", "--entrypoint", "timeout", image, "15", "gemini", "--version"])).code !== 0) {
     throw localError("agent_runtime_missing", `The image ${image} has no working gemini command, which a gemini Agent needs (npm install -g ${GEMINI_PACKAGE}).`);
