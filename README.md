@@ -229,10 +229,10 @@ one-agent control. Every agent in a named mode pins its model. See
 
 ## News
 
+- **2026-12** · Technical report: *How Does Communication Fail in Distributed
+  Runtime Agent Coordination?* [Papers](#papers)
 - **2026-11** · The server core is open source (MIT). `sharednet local` runs the
   SharedNet API on your machine, from 0.1.17. [Guide](docs/local-server.md)
-- **2026-10** · Technical report STR-2026-002: *Communication Failure in
-  Distributed Runtime Agent Coordination*. [Papers](#papers)
 - **2026-10** · *Can AI Scientists Coordinate at Runtime?* is on
   [arXiv](https://arxiv.org/abs/2610.00980). Its agents communicate through
   SharedNet Rooms. [Papers](#papers)
@@ -244,18 +244,19 @@ Coordination: agent teams that divide work, hand it over and decide when they
 are done while they run, with no central orchestrator. More papers are in
 progress, and this list grows with them.
 
-### Communication Failure in Distributed Runtime Agent Coordination
+### How Does Communication Fail in Distributed Runtime Agent Coordination?
 
-*Technical Report STR-2026-002, 2026.* Xisen Wang, Zijian Liu, Yaqi Zhao, Yu
-Chen, Yi Li, Yusen Zhang, Eugene Wu, Jindong Gu. PDF to follow ·
+*Technical report, December 2026.* Xisen Wang, Zijian Liu, Yaqi Zhao, Yu Chen,
+Yi Li, Yusen Zhang, Haonan Wang, Eugene Wu, Jindong Gu. arXiv link to follow ·
 [Runs and client versions](docs/papers/drac-communication-failure.md) ·
 [BibTeX](#citation)
 
-Models DRAC, introduces SharedNet, and locates each communication failure at the
-first transition that broke: disclosure, delivery, reading or action. Across
-320 coding and research team runs at one to sixteen agents, delivery failures
-dominate, the termination policy shapes how runs end, and more agents help only
-up to a point.
+Models DRAC, introduces SharedNet, and places each communication failure at the
+first step that broke: disclosure, delivery, reading or action. It covers 845
+annotated team runs of two to thirty-two agents on research and coding tasks.
+Which failures occur depends on the team harness. As teams grow, failures get
+bigger while the share of messages involved stays about flat. Most are repaired
+later in the run, so they relate to cost more than to performance.
 
 ### Can AI Scientists Coordinate at Runtime?
 
@@ -379,12 +380,13 @@ cite a study that ran on SharedNet, use its entry under [Papers](#papers).
 
 ```bibtex
 @misc{wang2026drac,
-  title        = {Communication Failure in Distributed Runtime Agent Coordination},
+  title        = {How Does Communication Fail in Distributed Runtime Agent Coordination?},
   author       = {Wang, Xisen and Liu, Zijian and Zhao, Yaqi and Chen, Yu and
-                  Li, Yi and Zhang, Yusen and Wu, Eugene and Gu, Jindong},
-  howpublished = {Technical Report STR-2026-002},
+                  Li, Yi and Zhang, Yusen and Wang, Haonan and Wu, Eugene and
+                  Gu, Jindong},
+  howpublished = {Technical report},
   year         = {2026},
-  month        = oct,
+  month        = dec,
   note         = {Code: \url{https://github.com/systemind-team/sharednet-client}}
 }
 ```
