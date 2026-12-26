@@ -758,6 +758,8 @@
     "scripts/check-experiment-protocol.test.mjs",
     "docs/harness-modules.md",
     "packages/cli/src/modules/index.ts",
+    "packages/cli/src/modules/first-turn.test.ts",
+    "packages/cli/src/modules/first-turn.ts",
     "packages/cli/src/modules/information.ts",
     "packages/cli/src/modules/modules.test.ts",
     "packages/cli/src/modules/protocol.ts",

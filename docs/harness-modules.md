@@ -25,7 +25,7 @@ before any of these options existed. A run records what it used in `episode.json
 | Module | Decides | Reference setting | Options |
 | --- | --- | --- | --- |
 | Team | who is on the team | the seats you name, one model each | `--agent` (once per seat), `--reasoning-effort`, `--claude-effort`, `--context-window`, `--compact-at`, `--probe` + `--probe-every`, `--roster`, `--seats` |
-| Start | how the goal reaches the team | new agents, who all get the goal at once | `--resume-from` + `--earlier-rooms`, `--room` |
+| Start | how the goal reaches the team | new agents, who all get the goal at once | `--first-turn`, `--resume-from` + `--earlier-rooms`, `--room` |
 | Activation | what resumes a seat, and when its turn ends | a teammate's post resumes every idle seat once the board has been quiet for 2 s | `--message-routing`, `--loop` + `--rest`, `--turn-policy`, `--turn-limit`, `--active-turns`, `--disallow-tools` |
 | Delivery | which posts a resumed seat is given, and what else comes with them | everything new at the start of the turn; more on `sharednet read` | `--mention-gate`, `--topology`, `--activity-view[=runner\|board]` |
 | Board | what a post is, and what a seat may publish | plain posts | `--task-gate`, `--task-judge`, `--task-board`, `--message-schema`, `--type compiled` |
@@ -54,8 +54,12 @@ Not yet: adding or retiring a seat during a run, roles.
 
 ### Start
 
-Every seat receives the goal in its first turn, and all first turns start at once.
+Every seat receives the goal in its first turn, in the Room with the others, and all first turns start at once.
 
+- New: `--first-turn alone`: each seat has its first turn by itself, with the goal and no word of a Room or of
+  others; the Room opens to it when that turn ends. `--first-turn room` is the reference setting.
+- New: `--first-turn relay`: the first turns come one after another, each with what those before it left in the
+  workspace; the Room opens to all when the last one has had its turn (`modules/first-turn.ts`).
 - `--resume-from <record>` gives the goal to the same agents as an earlier run, each in its own
   session, with `--earlier-rooms <file>` for what was said before. `--room <rom_…>` gives it in a Room
   whose last goal has ended. See [goal-mode.md](goal-mode.md).
@@ -162,6 +166,8 @@ out of the Room.
   it, and the run ends when every claim stands and no turn is running. `literal` is the rule before
   it: a claim stands until its seat says anything else. For Stop; it also changes Activation for
   standing seats. The reference setting, `--said-by any`, is untouched by either.
+  Under `standing`, without `--loop self`, the runner looks every 30 s, without a model call, whether everybody
+  rests while a claim is missing, and wakes only the seats whose claim it is: nothing that is said would.
 
 Not yet: the verifier stop of the report.
 

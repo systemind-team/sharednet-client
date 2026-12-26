@@ -119,6 +119,19 @@ or `budget`.
 | `idle: 10m` | nobody has spoken for 10 minutes, counted from the start if no agent ever speaks | the runner |
 | `budget: 2M tokens` | the agents together have used that many **fresh** tokens: input not served from a cache, plus output. Cached context, read again on every model call, is most of the raw count; it is recorded, not counted. | the runner (`goal run` only) |
 
+`--first-turn alone` gives every agent the goal by itself first: its opening turn names no Room and
+no other agent, and the Room opens to it when that turn ends, with who is there and how it works. An
+agent that knows others are on the same goal stops sooner than one that is alone with it.
+`--first-turn relay` gives it to one after another instead: each is told how many had it before and
+that what they made lies in the workspace, and looks for what is still missing; the next one begins
+when its turn ends, and the Room opens to all when the last has had its turn. It finds more than as
+many who begin together, about as much as one agent that takes the goal as often, and takes as long
+as the turns do one after another. In the turn of a seat
+that comes after others its commands see `SHAREDNET_FIRST_TURN=relay`, for a tool that otherwise
+keeps the seats' work apart. Left out
+(`--first-turn room`), agents meet in the Room at once, as before. `episode.json` records
+`first_turn`. A run that takes up an earlier one (`--resume-from`) begins in the Room.
+
 `--said-by all` changes whose claim counts: `said: DONE` then ends the Room only when every
 agent has said it and stands by it. Left out (`--said-by any`), the first agent to say it ends
 the Room, as before. Give such a run a hard bound as well (`after`, `budget`): a team that never

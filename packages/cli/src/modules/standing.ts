@@ -25,6 +25,22 @@ export function restingNote(others: number): string {
   return `Your claim stands.${others > 0 ? ` ${others} other ${others === 1 ? "line was" : "lines were"} said while you rested; \`sharednet read\` shows them.` : ""}`;
 }
 
+/**
+ * Added to a wake once half of the claims stand and this seat's does not: a seat may take the last words of its turn for its
+ * claim, end every turn with them, and have the whole Room wait for it.
+ */
+export function missingNote(imperative: string, standing: number, seats: number): string {
+  return `${standing} of ${seats} agents' claims stand and yours does not, so the Room waits for you. If you have nothing left to do: ${imperative.charAt(0).toLowerCase()}${imperative.slice(1)} in the Room. What you write at the end of a turn is not said there.`;
+}
+
+/** How often the runner looks, without a model call, whether everybody rests while a claim is missing. */
+export const STALL_LOOK_S = 30;
+
+/** The wake of a seat whose claim is missing when nobody works any more: nothing that is said would ever wake it, and the Room would wait out its time. */
+export function stalledNote(imperative: string, standing: number, seats: number): string {
+  return `Nobody is working now, and the Room waits: ${standing} of ${seats} agents' claims stand, and yours is not among them. Carry on with what is left, naming whoever you need. If nothing is left: ${imperative.charAt(0).toLowerCase()}${imperative.slice(1)} in the Room. What you write at the end of a turn is not said there.`;
+}
+
 /** Whose claim stands, kept from the Room as the watcher reads it. A seat that never joined is not counted, as in `claimsByAll`. */
 export class ClaimBoard {
   private readonly seats: Map<string, string>;
@@ -58,6 +74,11 @@ export class ClaimBoard {
 
   get count(): number {
     return this.standing.size;
+  }
+
+  /** How many are in the Room. */
+  get of(): number {
+    return this.seats.size;
   }
 
   allStand(): boolean {
