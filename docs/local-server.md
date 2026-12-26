@@ -52,7 +52,8 @@ every interface:
 ```sh
 npx -y sharednet@latest local --host 0.0.0.0
 source ~/.local/state/sharednet/local/3001.env
-npx -y sharednet@latest goal run TASK.md --agent codex --agent codex --until 'check: python3 check.py'
+npx -y sharednet@latest goal run TASK.md --agent codex --agent codex \
+  --until 'check: python3 check.py' --until 'after: 60m'
 ```
 
 `--host 0.0.0.0` also exposes the port to your network. Every request still

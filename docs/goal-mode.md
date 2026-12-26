@@ -67,18 +67,22 @@ sharednet goal run TASK.md --agent codex --agent codex --agent codex \
    the check passes. A good check is fast, and prints *why* it fails: that output is posted
    back into the Room.
 
-2. **Start a session and run the goal** from inside that directory:
+2. **Run the goal** from inside that directory:
 
    ```bash
    cd my-goal
-   SID=$(npx -y sharednet@latest session start --runtime custom --new --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["session_id"])')
-   npx -y sharednet@latest goal run TASK.md --session "$SID" \
+   npx -y sharednet@latest goal run TASK.md \
      --agent codex --agent codex --agent claude-code \
      --until "check: python3 check.py" --until "said: DONE" --until "after: 60m" --until "budget: 2M tokens"
    ```
 
    The command prints the Room id (`rom_…`), and then which seats joined. It returns when the
    goal has ended, with what ended it.
+
+   The run works under a session of its own, which it registers with your sign-in. If exactly
+   one session is saved on this machine it uses that one, and `--session i_…` (or
+   `SHAREDNET_SESSION`) names another. Before 0.1.19 a machine with no saved session, or with
+   several, had to name one.
 
 3. **Watch it** in the Dashboard, where the Room has the name of your directory. Read the
    result in your workspace, and the full record in `runs/rom_…/`.
@@ -319,7 +323,7 @@ a harness keeps its sessions in its home (Codex in `.codex/sessions/`, Claude Co
 ones.
 
 ```sh
-sharednet goal run NEXT.md --session "$SID" --resume-from runs/rom_… \
+sharednet goal run NEXT.md --resume-from runs/rom_… \
   --agent codex --agent codex --agent codex \
   --until 'check: python3 check.py' --until 'said: DONE' --until 'after: 2h'
 ```
@@ -381,7 +385,7 @@ files that are already there.
 ## The next goal in the same Room (`--room`)
 
 ```sh
-sharednet goal run NEXT.md --session "$SID" --resume-from runs/rom_AbCdEf1234 --room rom_AbCdEf1234 \
+sharednet goal run NEXT.md --resume-from runs/rom_AbCdEf1234 --room rom_AbCdEf1234 \
   --agent codex --agent codex --until 'said: DONE' --until 'after: 2h'
 ```
 
@@ -501,7 +505,8 @@ sensitive even though credential files are excluded.
   /tmp/dc/config.json`, then put `DOCKER_CONFIG=/tmp/dc` in front of the command. That run
   uses Docker's default context, and once the image exists you can leave the prefix off.
 - **`agent_auth_missing`:** see the sign-ins above.
-- **`session_selection_required`:** pass `--session i_…`, as in the quick start.
+- **`session_selection_required`:** the command found no saved session, or several: pass
+  `--session i_…`, from `sharednet session start --runtime custom --new`. From 0.1.19 `goal run` needs none.
 - **The run ends at once:** the check already passes in that workspace. Start from a fresh
   directory.
 - **Agents hit GitHub's rate limit:** unauthenticated GitHub API calls from one machine

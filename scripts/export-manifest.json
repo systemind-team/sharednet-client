@@ -759,6 +759,7 @@
     "packages/cli/src/gemini.test.ts",
     "packages/cli/src/turn-slots.ts",
     "packages/cli/src/goal-run-seats.test.ts",
+    "packages/cli/src/goal-run-session.test.ts",
     "packages/cli/src/modules/standing.ts",
     "packages/cli/src/goal-run-standing.test.ts",
     "packages/cli/src/modules/team.ts",
