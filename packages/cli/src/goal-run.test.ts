@@ -1176,13 +1176,13 @@ describe("an isolated run", () => {
 
 describe("a workspace the image's user cannot write", () => {
   /** prepareRun over a workspace that belongs to `owner`, with a Docker in which only `writers` can write it. */
-  async function prepared(owner: { uid: number; gid: number } | null, writers: string[], agentUser?: string) {
+  async function prepared(owner: { uid: number; gid: number } | null, writers: string[], agentUser?: string, ownCopies = false) {
     const home = await temporary();
     await mkdir(join(home, "cli", "src"), { recursive: true });
     await writeFile(join(home, "cli", "package.json"), "{}");
     const said: string[] = [];
     const { docker, calls } = fakeDocker(({ args }) => ({ code: !args.includes("test") || writers.includes(args[args.indexOf("--user") + 1]!) ? 0 : 1 }));
-    const input = { agents: parseAgents(["codex"]), image: null, workspace: home, home, entry: join(home, "cli", "src", "main.ts"), env: { OPENAI_API_KEY: "sk-test" }, ...(agentUser === undefined ? {} : { agentUser }) };
+    const input = { agents: parseAgents(["codex"]), image: null, workspace: home, home, entry: join(home, "cli", "src", "main.ts"), env: { OPENAI_API_KEY: "sk-test" }, ownCopies, ...(agentUser === undefined ? {} : { agentUser }) };
     const plan = prepareRun(input, docker, (line) => said.push(line), async () => undefined, async () => owner);
     return { plan, said, asked: () => calls.filter((call) => call.args.includes("test")).map((call) => call.args), home };
   }
@@ -1193,6 +1193,13 @@ describe("a workspace the image's user cannot write", () => {
     expect(run.said.join("")).toContain("the Agents run as its owner, 1002:1001");
     // Asked with the workspace mounted as the run will mount it, and nothing else within reach.
     expect(run.asked()[0]).toEqual(["run", "--rm", "--network", "none", "--user", "node", "--volume", `${run.home}:/workspace`, "--entrypoint", "test", DEFAULT_IMAGE, "-w", "/workspace"]);
+  });
+
+  it("is worked in as its owner with --workspaces own, also where the image's user can write: the run commits there, and the owner has to be able to as well", async () => {
+    const run = await prepared({ uid: 1002, gid: 1001 }, ["node", "1002:1001"], undefined, true);
+    expect(await run.plan).toMatchObject({ agentUser: "1002:1001" });
+    expect(run.said.join("")).toContain("is not the image's user's, so the Agents run as its owner, 1002:1001");
+    expect(await (await prepared({ uid: 0, gid: 0 }, ["node", "0:0"], undefined, true)).plan).toMatchObject({ agentUser: "node" });
   });
 
   it("keeps the image's user wherever that user can write, and asks nothing when the workspace is its own or a user is named", async () => {

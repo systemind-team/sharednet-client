@@ -10,12 +10,14 @@ import { apart, firstTurnNote, Relay, type FirstTurn } from "./modules/first-tur
 import { ClaimBoard, missingNote, QUIET_MS, restingNote, STALL_LOOK_S, stalledNote, standingRule, type Claims } from "./modules/standing.ts";
 import { seatLabel } from "./modules/team.ts";
 import { reachable, topologyHelp } from "./modules/topology.ts";
+import { UnderWay } from "./modules/under-way.ts";
+import { COMMITS_EVERY_MS, MERGES, OVERLAY_NEEDS, SeatWorkspaces, layerPath, limited, marked, stopMarked, workspacesRule, type Merge, type MergeOutcome, type WorkspaceKind } from "./modules/workspaces.ts";
 import { TASK_HELP, MENTION_HELP, TASK_PROFILE, TASK_HOOK, TASK_HOOK_SETTINGS } from "./task-guard.ts";
 import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
-import { appendFile, chmod, mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { dirname, join, relative } from "node:path";
+import { appendFile, chmod, cp, mkdir, readdir, readFile, readlink, rename, rm, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 
 import type { ApiClient } from "./api-client.ts";
 import { CliError, localError } from "./errors.ts";
@@ -108,14 +110,15 @@ export type DockerRunner = (
   options?: { input?: string; env?: Record<string, string>; onLine?: (line: string) => void },
 ) => Promise<DockerResult>;
 
-export function dockerRunner(baseEnv: Record<string, string | undefined>): DockerRunner {
+export function dockerRunner(baseEnv: Record<string, string | undefined>, detached = false): DockerRunner {
   // The owner's key has no business near Docker, not even in the client's own environment.
   const { SHAREDNET_API_KEY: _ownerKey, ...clientEnv } = baseEnv;
   return (args, options = {}) =>
     new Promise((resolveRun) => {
       let child: ChildProcessWithoutNullStreams;
       try {
-        child = spawn("docker", [...args], { env: { ...clientEnv, ...options.env } as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"] });
+        // Detached, a Ctrl-C in the terminal reaches this process only, and what runs in a container is still heard to its end.
+        child = spawn("docker", [...args], { env: { ...clientEnv, ...options.env } as NodeJS.ProcessEnv, stdio: ["pipe", "pipe", "pipe"], ...(detached ? { detached } : {}) });
       } catch (error) {
         // Node throws some failures to start a program instead of emitting them: a command line longer than the
         // system takes (E2BIG), or no memory to fork (ENOMEM). Thrown here, it rejected the seat's turn and the seat
@@ -264,11 +267,41 @@ USER node
 WORKDIR /workspace
 `;
 
-const AGENT_USER = "node";
+export const AGENT_USER = "node";
 /** `node` in the default image and in every official Node image. */
 const AGENT_UID = 1000;
 const AGENT_USER_PATTERN = /^(?:[a-z_][a-z0-9_-]{0,31}|[0-9]{1,10}(?::[0-9]{1,10})?)$/;
 const CONTAINER_WORKSPACE = "/workspace";
+/** Where the container of the runner's git (`--workspaces own`) sees the seats' own copies of the workspace. */
+const SEATS_DIR = "/seats";
+/** Where the container of the runner's git sees the workspace itself: at /workspace it has the copy in which turns are merged and checked. */
+const MAIN_DIR = "/main";
+/** Where that container sees the person's own ignore file. */
+const CONTAINER_IGNORE = "/etc/sharednet-ignore";
+/** What git wrote in the workspace's repository as the seats' user goes to the one it belongs to, or git refuses that person's next commit. */
+const GIVE_BACK = 'cd .git 2>/dev/null || exit 0; from=$(id -u "$1" 2>/dev/null || echo "${1%%:*}"); to=$(stat -c %u:%g .); [ "$from" = "${to%%:*}" ] || find . -user "$from" -exec chown -h "$to" {} +';
+/** The folder of a run's record, by the names `goal run` gives it. */
+const RECORD_NAME = /^rom_[A-Za-z0-9]{6,40}(?:-goal-\d+)?$/;
+/** With `--workspaces own`, in which nothing goes into the workspace while a probe reads it: how long one may take. */
+const PROBE_LIMIT_S = 600;
+/** How long the last merges and checks may take before the runner says that they are what it waits for. */
+const FINISHING_NOTED_S = 20;
+/** What the runner says to one seat, in characters: a Room takes a message of 32 KB, and a seat acts on less. */
+const TOLD_MOST = 8_000;
+/** When the service does not take a word to a seat it is said again after a second, then after twice as long each time, up to this. */
+const TOLD_PAUSE_MOST_MS = 32_000;
+/**
+ * What of the files git ignores in a copy is not kept when the run ends: what a package manager or a tool puts there again by itself, and
+ * what this CLI notes for its seat. An .env is not kept either: a record is made to be handed on.
+ */
+const MADE_AGAIN = /^(?:\.sharednet|node_modules|__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.tox|\.venv|venv)$/u;
+const SECRET = /^\.env(?!\.example$)(?:[.~].*)?$/u;
+/**
+ * Takes what seats made or changed where git ignores it out of their layers: `<seat>/<path>` with NUL between, from stdin, in the folder of
+ * the layers, into .kept/<seat>/<path>, for the user \`$1\`, but no .env, also none that is in a folder such as
+ * a build. A layer notes a file that was deleted as a character device: that is no file.
+ */
+const TAKE_IGNORED = `cd ${SEATS_DIR} && mkdir -p .kept && xargs -0 -r sh -c 'for f; do seat="\${f%%/*}" path="\${f#*/}"; from="$seat/upper/$path"; { [ -e "$from" ] || [ -h "$from" ]; } && [ ! -c "$from" ] || continue; mkdir -p "$(dirname "./.kept/$seat/$path")" && mv "$from" "./.kept/$seat/$path" || exit 255; done' sh && find .kept -type c -exec rm -f {} + && find .kept \\( -name .env -o -name ".env.*" -o -name ".env~*" \\) ! -name .env.example -prune -exec rm -rf {} + && find .kept -depth -type d -exec rmdir {} + 2>/dev/null; [ ! -d .kept ] || { chown -R "$1" .kept && cd .kept && du -sk *; }`;
 const CONTAINER_HOMES = "/home/agents";
 const CONTAINER_CLI = "/opt/sharednet";
 const CONTAINER_CODEX_AUTH = "/run/codex/auth.json";
@@ -383,9 +416,98 @@ export function containerName(roomId: string, seat?: string): string {
   return seat === undefined ? `sharednet-goal-${roomId}` : `sharednet-goal-${roomId}-${seat}`;
 }
 
+/** `--workspaces own`: where the runner's git works, and what copies the workspace as the run starts: names no seat can have. */
+export const mergesContainer = (roomId: string) => `${containerName(roomId)}${MERGES}`;
+export const baseContainer = (roomId: string) => `${containerName(roomId)}.base`;
+
 /** Every container one run starts, so that whatever stops the run can remove them all. */
-export function runContainers(roomId: string, agents: readonly Pick<AgentSpec, "name">[]): string[] {
-  return [...agents.map((agent) => containerName(roomId, agent.name)), containerName(roomId)];
+export function runContainers(roomId: string, agents: readonly Pick<AgentSpec, "name">[], workspaces: WorkspaceKind = "shared"): string[] {
+  const copies = workspaces === "shared" ? [] : [mergesContainer(roomId), baseContainer(roomId)];
+  return [...agents.map((agent) => containerName(roomId, agent.name)), containerName(roomId), ...copies];
+}
+
+/** `--workspaces own`: beside the workspace, the base every copy is a layer over and each copy's own layer; and the overlay volumes of the two. */
+export const seatsFolder = (workspace: string) => `${workspace}.seats`;
+export const seatVolume = (roomId: string, seat: string) => `${containerName(roomId, seat)}-workspace`;
+/** Whose copies a run has: its seats', and the one in which the runner makes what goes into the workspace. */
+const copiesOf = (agents: readonly Pick<AgentSpec, "name">[]) => [...agents.map((agent) => agent.name), MERGES];
+export const copyVolumes = (roomId: string, agents: readonly Pick<AgentSpec, "name">[], workspaces: WorkspaceKind) => workspaces === "shared" ? [] : copiesOf(agents).map((name) => seatVolume(roomId, name));
+
+/**
+ * A process as another one on this machine can look for it: which boot, which set of process ids, its id and when it started, as an id
+ * is given out again. Null when it is not there.
+ */
+async function processMark(pid: number): Promise<string[] | null> {
+  try {
+    const [boot, stat] = await Promise.all(["/proc/sys/kernel/random/boot_id", `/proc/${pid}/stat`].map((file) => readFile(file, "utf8")));
+    // The name, in brackets, may hold anything; the start is the 20th field after it.
+    return [boot!.trim(), await readlink("/proc/self/ns/pid"), String(pid), stat!.slice(stat!.lastIndexOf(")") + 2).split(" ")[19]!];
+  } catch {
+    return null;
+  }
+}
+
+const ENDED = "ended";
+/** Whether the runner that left this mark is gone for sure (killed, or the machine started again since), or there for sure; or null. A run that has ended, and left its copies, writes ENDED there. */
+async function runnerStands(mark: string): Promise<"gone" | "there" | null> {
+  if (mark === ENDED) return "gone";
+  const [boot, ids, pid, start] = mark.split(" ");
+  const here = await processMark(process.pid);
+  if (!here || !start) return null;
+  if (boot !== here[0]) return "gone";
+  return ids !== here[1] ? null : (await processMark(Number(pid)))?.[3] === start ? "there" : "gone";
+}
+
+/** Why the seats' copies cannot be made beside this workspace now, or null: those of another run are there. Its run may still be going. */
+export async function seatsThere(workspace: string, docker: DockerRunner): Promise<string | null> {
+  const folder = seatsFolder(workspace);
+  if (!existsSync(folder)) return null;
+  const [room = "", mark = ""] = (await readFile(join(folder, ".room"), "utf8").catch(() => "")).split("\n");
+  const running = room && (await docker(["inspect", "--format", "{{.State.Running}}", containerName(room)])).stdout.trim() === "true";
+  const work = `what its agents changed may be nowhere else, and is in ${folder}/<agent>/upper`;
+  // The overlay's own working folders in it are root's.
+  const away = `sudo rm -rf ${/^[\w./-]+$/u.test(folder) ? folder : `'${folder.replaceAll("'", `'\\''`)}'`}`;
+  const runner = await runnerStands(mark);
+  // While the copies are made there is no container yet to ask.
+  if (runner === "there" || (running && runner !== "gone")) return `Another run is working on this workspace, in Room ${room}: its agents' copies are in ${folder}. Wait until it has ended, or give this run a copy of the workspace.`;
+  return running
+    ? `An earlier run on this workspace, in Room ${room}, broke off: its containers still run, and nothing watches them. Stop them with\n  docker ps -aq --filter name=${containerName(room)} | xargs -r docker rm -f\n  docker volume ls -q --filter name=${containerName(room)} | xargs -r docker volume rm\nThen look into the copies: ${work}. Move that folder away, or delete it (${away}), and this run can start.`
+    : `${folder} is still there from an earlier run${room ? ` (Room ${room})` : ""}: ${work}. Move it away first, or delete it (${away}).`;
+}
+
+/**
+ * What the runs themselves keep in the workspace, by its path there: the \`records\` of this run and of earlier ones (./runs by default); and
+ * in \`all\` also the earlier messages a resumed run writes, and files that belong to the run, such as the goal's. With --workspaces own
+ * it never travels between the copies, and need not be committed. What the person has committed of it is part of the repository like any other file.
+ */
+export async function runFiles(workspace: string, record: string, files: readonly string[] = []): Promise<{ records: string[]; all: string[] }> {
+  const real = (path: string): string => {
+    try {
+      return realpathSync(path);
+    } catch {
+      return dirname(path) === path ? path : join(real(dirname(path)), basename(path));
+    }
+  };
+  const inside = (path: string) => {
+    const from = relative(real(workspace), real(path));
+    return from && !isAbsolute(from) && from.split(sep)[0] !== ".." ? from : null;
+  };
+  const committed = async (path: string) => {
+    const tracked = existsSync(join(workspace, ".git")) ? await git(["ls-files", "--", path], workspace) : { code: 0, stdout: "" };
+    return tracked.code !== 0 || tracked.stdout !== "";
+  };
+  const own = inside(record);
+  const leftIn = async (folder: string, name: RegExp) => {
+    const left: string[] = [];
+    for (const entry of await readdir(join(workspace, folder)).catch(() => [])) {
+      const path = join(folder, entry);
+      if (name.test(entry) && path !== own && !(await committed(path))) left.push(path);
+    }
+    return left;
+  };
+  const records = own ? [own, ...await leftIn(dirname(own), RECORD_NAME)] : [], named: string[] = [];
+  for (const path of files.map(inside)) if (path && !(await committed(path))) named.push(path);
+  return { records, all: [...records, ...await leftIn(dirname(earlierRoomFile(null)), /\.md$/u), ...named] };
 }
 
 /**
@@ -450,6 +572,8 @@ export interface RunPlan {
   codexApi?: CodexApi;
   /** The variable that signs the Claude Code seats in, passed through by name. */
   claudeAuth: "CLAUDE_CODE_OAUTH_TOKEN" | "ANTHROPIC_API_KEY" | null;
+  /** With `--workspaces own`: the person's own ignore file (git's core.excludesFile), so that the runner's git leaves out what theirs does. */
+  gitIgnore?: string | null;
 }
 
 /** The package root of the CLI that is running: the directory with its package.json. */
@@ -469,17 +593,19 @@ const ownerOf = (path: string): Promise<Owner | null> => stat(path).then(({ uid,
  * seat, which keeps its Room file there, could not even join. The Agents then run as the workspace's owner. Docker
  * says what can be written: Docker Desktop maps owners, and there every workspace can.
  */
-async function workspaceUser(workspace: string, image: string, docker: DockerRunner, log: (line: string) => void, owner: Owner | null): Promise<string> {
+async function workspaceUser(workspace: string, image: string, docker: DockerRunner, log: (line: string) => void, owner: Owner | null, ownCopies = false): Promise<string> {
   if (owner === null || owner.uid === AGENT_UID) return AGENT_USER;
   const writes = async (user: string) =>
     (await docker(["run", "--rm", "--network", "none", "--user", user, "--volume", `${workspace}:${CONTAINER_WORKSPACE}`, "--entrypoint", "test", image, "-w", CONTAINER_WORKSPACE])).code === 0;
-  if (await writes(AGENT_USER)) return AGENT_USER;
   const user = `${owner.uid}:${owner.gid}`;
+  // Where the run commits in the person's repository, git makes folders there that only their owner can write: the person could not commit meanwhile.
+  const asOwner = ownCopies && owner.uid !== 0 && await writes(user);
+  if (!asOwner && await writes(AGENT_USER)) return AGENT_USER;
   // Not as root: Claude Code refuses to work unattended as root, and root's files are rarely meant for a team.
   if (owner.uid === 0 || !(await writes(user))) {
     throw localError("workspace_not_writable", `The Agents run as ${AGENT_USER} (uid ${AGENT_UID}), who cannot write ${workspace}. Use a directory that belongs to you, or name another user with --agent-user.`);
   }
-  log(`goal: the image's user cannot write ${workspace}, so the Agents run as its owner, ${user}\n`);
+  log(`goal: ${asOwner ? `${workspace} is not the image's user's` : `the image's user cannot write ${workspace}`}, so the Agents run as its owner, ${user}\n`);
   return user;
 }
 
@@ -488,7 +614,7 @@ async function workspaceUser(workspace: string, image: string, docker: DockerRun
  * write, and a way for each driver to sign in. A run that would fail half-way is refused here instead.
  */
 export async function prepareRun(
-  input: { agents: AgentSpec[]; image: string | null; workspace: string; env: Record<string, string | undefined>; home: string; entry: string; agentUser?: string | null; isolate?: boolean; modelApi?: string | null },
+  input: { agents: AgentSpec[]; image: string | null; workspace: string; env: Record<string, string | undefined>; home: string; entry: string; agentUser?: string | null; isolate?: boolean; modelApi?: string | null; ownCopies?: boolean },
   docker: DockerRunner,
   log: (line: string) => void,
   pause: (ms: number) => Promise<void> = (ms) => new Promise((resolvePause) => setTimeout(resolvePause, ms)),
@@ -514,7 +640,7 @@ export async function prepareRun(
     const built = await docker(["build", "-t", image, "-"], { input: AGENT_DOCKERFILE });
     if (built.code !== 0) throw localError("image_build_failed", `The Agents' image could not be built: ${built.stderr.trim().split("\n").slice(-3).join(" ")}`);
   }
-  const agentUser = input.agentUser ?? (await workspaceUser(input.workspace, image, docker, log, await owner(input.workspace)));
+  const agentUser = input.agentUser ?? (await workspaceUser(input.workspace, image, docker, log, await owner(input.workspace), input.ownCopies));
   // An image made before Gemini seats existed has no `gemini`, and each of its turns would fail: asked here, without a key or a network.
   if (gemini && (await docker(["run", "--rm", "--network", "none", "--entrypoint", "timeout", image, "15", "gemini", "--version"])).code !== 0) {
     throw localError("agent_runtime_missing", `The image ${image} has no working gemini command, which a gemini Agent needs (npm install -g ${GEMINI_PACKAGE}).`);
@@ -672,7 +798,9 @@ export function openingPrompt(input: { seat: AgentSpec; seats: Array<AgentSpec &
     "",
     single
       ? `You work in this directory (${CONTAINER_WORKSPACE}) in your own container. Use the SharedNet Room to record concise progress and the final completion claim:`
-      : `You share this directory (${CONTAINER_WORKSPACE}) with the others, and only this one: each of you works in its own container, so what you install elsewhere is yours alone. Talk to them only through the Room, with the sharednet command:`,
+      : (input.modules?.workspaces?.kind ?? "shared") === "shared"
+        ? `You share this directory (${CONTAINER_WORKSPACE}) with the others, and only this one: each of you works in its own container, so what you install elsewhere is yours alone. Talk to them only through the Room, with the sharednet command:`
+        : `This directory (${CONTAINER_WORKSPACE}) is your own copy of the team's workspace: how your changes reach the others is said below. Each of you works in its own container, so what you install elsewhere is yours alone. Talk to them only through the Room, with the sharednet command:`,
     "  sharednet read --last 30 --json    what has been said",
     "  sharednet say - --json <<'EOF'     say something; keep it short",
     "…",
@@ -742,6 +870,7 @@ export function moduleHelp(seat: string, names: readonly string[], modules: Harn
     ...topologyHelp(seat, names, modules.topology),
     ...(modules.messageSchema === "sbar" ? [SBAR_HELP] : []),
     ...(modules.probe ? [PROBE_HELP] : []),
+    ...(modules.workspaces ? [workspacesRule(modules.workspaces)].filter((rule): rule is string => rule !== null) : []),
   ];
 }
 
@@ -1110,6 +1239,10 @@ export interface GoalRunInput {
    * goal run writes the earlier Room's messages into the workspace itself.
    */
   resume?: { source: ResumeSource; earlierRooms: string | null };
+  /** Files that belong to the run and may lie in the workspace, such as the goal's: with `--workspaces own` they are no part of the team's work (`runFiles`). */
+  files?: readonly string[];
+  /** With --workspaces own: what the seats' user cannot read there and git ignores (see `unreadable`), by its path in it: no copy gets it. */
+  unreadable?: readonly string[];
 }
 
 export interface GoalRunDependencies {
@@ -1117,6 +1250,11 @@ export interface GoalRunDependencies {
   now: () => Date;
   sleep?: (ms: number) => Promise<void>;
   stderr?: (line: string) => void;
+  /**
+   * With `--workspaces own`: the person stops the run. What each seat has is kept first, and then the run ends with the signal's
+   * reason; when the goal had already ended, as a run does, but without waiting for the checks of its last merges.
+   */
+  signal?: AbortSignal;
 }
 
 export interface GoalRunResult extends GoalWatchResult {
@@ -1124,6 +1262,19 @@ export interface GoalRunResult extends GoalWatchResult {
   tokens: number;
   /** Only for a run with `--resume-from`: which seats were taken up again, and why the others were not. */
   resume?: ResumeRecord;
+  /** Only for a run with `--workspaces own`: what of the seats' work is not in the workspace, and where it is. */
+  workspaces?: WorkspacesResult;
+}
+
+export interface WorkspacesResult {
+  kind: WorkspaceKind;
+  /** Files in which a seat's last state holds something the workspace does not; `kept`: the ref in its repository that has it. `outcome`: what came of the seat's last turn. `copy`: the seat's copy, which stays, as something of it could not be kept; that is among the files where it is known. */
+  not_in: Array<{ seat: string; turn: number; outcome: MergeOutcome; files: string[]; kept: string; copy?: string }>;
+  /** What came of `--hand-in-check`: `undone` when turns were taken out again until it passed; `never_passed` when it fails without them too. */
+  hand_in?: "passed" | "undone" | "never_passed" | "not_run";
+  undone?: Array<{ seat: string; turn: number }>;
+  /** What git ignores and a seat made or changed, moved from its copy into the record. */
+  ignored?: Array<{ seat: string; kb: number; folder: string }>;
 }
 
 /** What a resumed run's record says of each seat: its earlier session taken up, or a fresh one and why. */
@@ -1152,7 +1303,9 @@ export async function runGoal(
   const log = dependencies.stderr ?? (() => undefined);
   const sleep = dependencies.sleep ?? ((ms: number) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)));
   const checks = containerName(input.roomId);
-  const containers = runContainers(input.roomId, plan.agents);
+  const containers = runContainers(input.roomId, plan.agents, input.modules?.workspaces?.kind);
+  const seatsDir = seatsFolder(plan.workspace);
+  const volumeOf = (name: string) => seatVolume(input.roomId, name);
   const turnLimitSeconds = input.turnLimitMs === undefined ? null : Math.round(input.turnLimitMs / 1000);
   const base = input.baseUrl;
   const user = plan.agentUser ?? AGENT_USER;
@@ -1213,6 +1366,9 @@ export async function runGoal(
   await mkdir(input.out, { recursive: true });
   if (live) await mkdir(live, { recursive: true });
   const wakeLog = join(input.out, "wakes.ndjson");
+  const copies = (modules.workspaces?.kind ?? "shared") !== "shared";
+  /** No copy gets the records that are in the workspace; the rest it gets, and none of it travels. */
+  const { records: recordFolders, all: outside } = copies ? await runFiles(plan.workspace, input.out, input.files) : { records: [], all: [] };
 
   // `--resume-from`: which seats are taken up again, and where what was said earlier can be read.
   // Without it, `resume` is null and nothing below this point is different from a run before the option.
@@ -1231,6 +1387,7 @@ export async function runGoal(
       await chmod(join(plan.workspace, dirname(file)), 0o755);
       await chmod(join(plan.workspace, file), 0o644);
       resumeRecord.earlier_rooms = file;
+      outside.push(file);
     } catch {
       log(`goal: what was said in the earlier Room could not be written to ${file}; the resumed seats still have their own memory of it\n`);
     }
@@ -1260,7 +1417,7 @@ export async function runGoal(
     containerName(input.roomId, seat.name),
     ...(isolated ? ["--network", names.network] : ["--add-host", "host.docker.internal:host-gateway"]),
     "--volume",
-    `${plan.workspace}:${CONTAINER_WORKSPACE}`,
+    `${seatWorkspaces ? volumeOf(seat.name) : plan.workspace}:${CONTAINER_WORKSPACE}`,
     "--volume",
     `${plan.cli.root}:${CONTAINER_CLI}:ro`,
     ...(live ? ["--volume", `${live}:${RUNNER_VIEW_DIR}:ro`] : []),
@@ -1269,8 +1426,59 @@ export async function runGoal(
     "sleep",
     "infinity",
   ]);
+  /** What the container has in which the runner's git works: the workspace, every seat's copy, and the person's own ignore file. */
+  const withCopies = (main: string, merges: string) => [
+    "--volume", `${plan.workspace}:${main}`,
+    ...records.flatMap((seat) => ["--volume", `${volumeOf(seat.name)}:${SEATS_DIR}/${seat.name}`]), "--volume", `${volumeOf(MERGES)}:${merges}`,
+    ...(plan.gitIgnore ? ["--volume", `${join(seatsDir, ".ignore")}:${CONTAINER_IGNORE}:ro`, "--env", "GIT_CONFIG_COUNT=1", "--env", "GIT_CONFIG_KEY_0=core.excludesFile", "--env", `GIT_CONFIG_VALUE_0=${CONTAINER_IGNORE}`] : []),
+  ];
   /** The checks' container: the image and the shared workspace, and nothing an Agent installed or holds. */
   const startChecks = () => docker(["run", "--detach", "--name", checks, ...(isolated ? ["--network", names.network] : []), "--volume", `${plan.workspace}:${CONTAINER_WORKSPACE}`, plan.image, "sleep", "infinity"]);
+  /** --workspaces own: where turns are merged and checked, in a copy of the runner's own, before they go into the workspace. */
+  const startMerges = () => docker(["run", "--detach", "--name", mergesContainer(input.roomId), ...(isolated ? ["--network", names.network] : []), ...withCopies(MAIN_DIR, CONTAINER_WORKSPACE), plan.image, "sleep", "infinity"]);
+  /**
+   * `--workspaces own`: the base, copied once from the workspace as it is now, by the seats' user, and not touched again; then each
+   * copy's overlay volume over it. A layer holds only what was changed in its copy: what nobody changed (a build cache, a built compiler)
+   * stays one copy on disk and in memory for all.
+   */
+  const forkWorkspaces = async () => {
+    // A run that broke off, or could not keep all its seats did, leaves their work there, and this run's seats would start on it.
+    const there = await seatsThere(plan.workspace, docker);
+    if (there) throw localError("workspace_failed", there);
+    // Of two runs that start at once, one makes the folder.
+    await mkdir(seatsDir).catch(async (error: unknown) => {
+      throw localError("workspace_failed", (await seatsThere(plan.workspace, docker)) ?? `The agents' copies go beside the workspace, and ${seatsDir} could not be made: ${error instanceof Error ? error.message : "error"}`);
+    });
+    layersMayGo = true;
+    await writeFile(join(seatsDir, ".room"), `${input.roomId}\n${(await processMark(process.pid))?.join(" ") ?? ""}\n`);
+    if (plan.gitIgnore) {
+      await writeFile(join(seatsDir, ".ignore"), await readFile(plan.gitIgnore));
+      // The seats' user is the image's, not this machine's.
+      await chmod(join(seatsDir, ".ignore"), 0o644);
+    }
+    await mkdir(join(seatsDir, ".base"));
+    const all = copiesOf(records);
+    for (const name of all) for (const layer of ["upper", "work"]) await mkdir(join(seatsDir, name, layer), { recursive: true });
+    // The seats' user writes the base, and owns each copy's top folder (an overlay's root is its upper layer's): on a Linux host
+    // that user need not be this machine's, so the folders are handed to it, as the layers are removed, by root in a container.
+    const handed = await docker(["run", "--rm", "--user", "root", "--volume", `${seatsDir}:${SEATS_DIR}`, plan.image, "chown", user, `${SEATS_DIR}/.base`, ...all.map((name) => `${SEATS_DIR}/${name}/upper`)]);
+    if (handed.code !== 0) throw localError("container_failed", `The seats' folders could not be given to ${user}: ${handed.stderr.trim()}`);
+    // The run's own record, where it is inside the workspace, is no seat's to see or to copy. A big folder takes a while: the person may stop the run meanwhile.
+    const stopCopying = () => void docker(["rm", "--force", baseContainer(input.roomId)]);
+    dependencies.signal?.addEventListener("abort", stopCopying, { once: true });
+    const copied = await docker(["run", "--rm", "--name", baseContainer(input.roomId), "--user", user, "--volume", `${plan.workspace}:/from:ro`, ...recordFolders.flatMap((folder) => ["--tmpfs", `/from/${folder}`]), "--volume", `${join(seatsDir, ".base")}:/to`, plan.image, "cp", "-a", "/from/.", "/to/"]);
+    dependencies.signal?.removeEventListener("abort", stopCopying);
+    dependencies.signal?.throwIfAborted();
+    // What the agents' user cannot read and git ignores (a database's folder) is left out: see `unreadable`.
+    const known = (input.unreadable?.length ?? 0) > 0 && copied.stderr.split("\n").every((line) => !line.trim() || /permission denied/iu.test(line));
+    if (copied.code !== 0 && !known) throw localError("container_failed", `The seats' base could not be copied from the workspace: ${copied.stderr.trim()}`);
+    for (const name of all) {
+      const layer = (part: string) => layerPath(join(seatsDir, name, part));
+      const layers = `lowerdir=${layerPath(join(seatsDir, ".base"))},upperdir=${layer("upper")},workdir=${layer("work")}`;
+      const made = await docker(["volume", "create", "--driver", "local", "--opt", "type=overlay", "--opt", "device=overlay", "--opt", `o=${layers}`, volumeOf(name)]);
+      if (made.code !== 0) throw localError("container_failed", `${name === MERGES ? "The copy to merge in" : `${name}'s workspace`} could not be made: ${made.stderr.trim()}`);
+    }
+  };
   /** An isolated run's internal network and its gateway, the network's one way out; up before any Agent starts. */
   const startGateway = async () => {
     const created = await docker(["network", "create", "--internal", names.network]);
@@ -1341,7 +1549,7 @@ export async function runGoal(
   const spend = () => records.reduce((sum, record) => sum + record.tokens, 0);
   /** The seats in a first turn of their own that others had theirs before. */
   const comesAfter = new Set<string>();
-  const exec = (seat: SeatRecord | null, command: readonly string[], options: { input?: string; env?: Record<string, string>; onLine?: (line: string) => void; through?: number } = {}) => {
+  const exec = (seat: SeatRecord | null, command: readonly string[], options: { input?: string; env?: Record<string, string>; onLine?: (line: string) => void; through?: number; container?: string } = {}) => {
     const home = seat ? `${CONTAINER_HOMES}/${seat.name}` : null;
     const controls = seat?.member_id && home ? controlPaths({ HOME: home }, { base_url: seatBase, room_id: input.roomId, member_id: seat.member_id }) : null;
     const environment = [
@@ -1375,14 +1583,154 @@ export async function runGoal(
         : []),
       ...Object.keys(options.env ?? {}).flatMap((name) => ["-e", name]),
     ];
-    return docker(["exec", ...(options.input === undefined ? [] : ["--interactive"]), "--user", user, "--workdir", CONTAINER_WORKSPACE, ...environment, seat ? containerName(input.roomId, seat.name) : checks, ...command], options);
+    return docker(["exec", ...(options.input === undefined ? [] : ["--interactive"]), "--user", user, "--workdir", CONTAINER_WORKSPACE, ...environment, seat ? containerName(input.roomId, seat.name) : options.container ?? checks, ...command], options);
+  };
+
+  /** In the environment of every check, by which those still running are found when the person stops the run. */
+  const checkMark = `${input.roomId}-${randomBytes(6).toString("hex")}`;
+  /** What the seats' last states are kept under. The next goal of a Room has a name of its own, as its record has, and leaves the earlier one's alone. */
+  const runName = input.goalSequence > 1 ? `${input.roomId}-goal-${input.goalSequence}` : input.roomId;
+  /** The files of its workspace that programs of a seat's have open for writing: a link in /proc/<pid>/fd has the rights its file was opened with. */
+  const writing = async (name: string) => {
+    const { stdout } = await exec(records.find((seat) => seat.name === name)!, ["sh", "-c", `ls -l /proc/[0-9]*/fd 2>/dev/null | grep -F ' -> ${CONTAINER_WORKSPACE}/'`]);
+    return stdout.split("\n").flatMap((line) => (/^l.w/u.test(line) ? [line.slice(line.indexOf(" -> ") + ` -> ${CONTAINER_WORKSPACE}/`.length)] : []));
+  };
+  // --workspaces own: git runs in a container of its own, as the seats' user, on main (/main), every copy (/seats) and the one it merges in (/workspace).
+  const ownWorkspaces = modules.workspaces?.kind === "own" ? modules.workspaces : null;
+  const say = (line: string) => log(`goal: ${line}\n`);
+  const gitsContainer = mergesContainer(input.roomId);
+  const seatWorkspaces = ownWorkspaces
+    ? new SeatWorkspaces((script) => exec(null, ["sh", "-c", script], { container: gitsContainer }), { main: MAIN_DIR, seats: SEATS_DIR, merges: CONTAINER_WORKSPACE }, { mergeCheck: ownWorkspaces.mergeCheck, now: () => dependencies.now().getTime(), run: runName, outside, sleep, mark: checkMark, writing, say })
+    : null;
+  /** The workspace, and a copy of it, may be another user's than the one the seats run as, and then git works there only where the machine's settings say so. */
+  const letGitWork = (container: string) => docker(["exec", "--user", "root", container, "git", "config", "--system", "--add", "safe.directory", "*"]);
+  /** By which a probe that is still running is found when the goal ends. */
+  const probeMark = `${checkMark}-probe`;
+  /** A check's or a probe's command. With copies of their own, on what the team has, while nothing changes the workspace under it. */
+  const onTeamsWork = async (command: string, probe = false): Promise<DockerResult> => {
+    if (!seatWorkspaces) return exec(null, ["sh", "-c", command]);
+    try {
+      return await seatWorkspaces.onMain(async () => (probe && ended ? { code: 1, stdout: "", stderr: "" } : exec(null, ["sh", "-c", probe ? marked(limited(command, PROBE_LIMIT_S), probeMark) : marked(command, checkMark)])));
+    } catch (error) {
+      return { code: 1, stdout: "", stderr: error instanceof Error ? error.message : "the workspace could not be read" };
+    }
+  };
+  /** Seats whose last turn is no whole one, and why: what it left is kept, not merged. */
+  const cutShort = new Map<string, "the end of the run cut its last turn short" | "its last turn broke off">();
+  /** What of the team's work is not in the workspace yet. */
+  const underWay = new UnderWay(records.map((seat) => seat.name), () => dependencies.now().getTime());
+  /** What came of each seat's last turn. */
+  const lastMerge = new Map<string, Merge>();
+  /** Not refused, but not in either: the workspace was on another branch, for example. */
+  const didNotGoIn = (seat: string, turn: number, error: unknown) => void lastMerge.set(seat, { seat, turn, outcome: "refused", files: [], output: error instanceof Error ? error.message : "error", wait_ms: 0, check_ms: 0, total_ms: 0 });
+  /** What was said to one seat alone, and to which: no other is woken by it. */
+  const toldAlone = new Map<string, string>();
+  /** Turns being merged. */
+  const merging = new Set<Promise<void>>();
+  const nowMerging = (work: Promise<void>) => {
+    const tracked: Promise<void> = work.finally(() => merging.delete(tracked));
+    merging.add(tracked);
+    return tracked;
+  };
+  /** Whether the seats' layers may go: before any seat has worked, and once each seat's last state is kept as refs/seats/<seat>. */
+  let layersMayGo = false;
+  /** What each seat was last told did not go in, and what it is reminded of when its next turn starts: the same again, which wakes nobody. */
+  const refusals = new Map<string, string>();
+  const reminders = new Map<string, string>();
+  /** The turns that took out what had gone in before, which stays: until their seats have had a turn to answer. */
+  const tookOut = new Map<string, Merge>();
+  /** A merge, in the record; what its seat has to answer to is said to it by name, so it hears it even while its DONE stands. */
+  const merged = async (seat: SeatRecord | null, merge: Merge, tell: boolean) => {
+    await appendFile(join(input.out, "merges.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), ...merge })}\n`);
+    if (merge.dropped) tookOut.set(merge.seat, merge);
+    else if (seat && underWay.knew(merge.seat, merge.turn)) tookOut.delete(merge.seat);
+    if (seat) lastMerge.set(seat.name, merge);
+    if (!tell) return;
+    const said = seatWorkspaces?.told(merge) ?? null, told = said !== null && said.length > TOLD_MOST ? `${said.slice(0, TOLD_MOST).replace(/[\uD800-\uDBFF]$/u, "")}…` : said;
+    /** Without the "@codex-1 " by which the Room's line goes to it. */
+    const toIt = (told ?? "").slice(merge.seat.length + 2).trim();
+    reminders.delete(merge.seat);
+    const news = told === null ? "" : JSON.stringify([merge.outcome, merge.files, merge.of ?? merge.output, merge.dropped, merge.branches]);
+    // Said each time, a refusal its seat leaves as it is would wake the seat, whose turn would end in the same refusal, without end.
+    if (told !== null && refusals.get(merge.seat) === news) {
+      // A copy with an open conflict is reminded of it by takeIn.
+      if (merge.outcome !== "unresolved") reminders.set(merge.seat, toIt);
+      return underWay.left(merge.seat, merge.turn);
+    }
+    refusals.set(merge.seat, news);
+    if (told === null) return underWay.settled(merge.seat, merge.turn);
+    underWay.told(merge.seat, toIt);
+    toldAlone.set(told.trim(), merge.seat);
+    for (let pause = 1_000; ; pause *= 2) {
+      try {
+        return void (await client.request("POST", `/rooms/${encodeURIComponent(input.roomId)}/owner-messages`, apiKey, { content: told, as: "runner" }));
+      } catch (error) {
+        if (ended || pause > TOLD_PAUSE_MOST_MS) {
+          // Nobody answers to what was not said; the seat's next turn starts with it.
+          reminders.set(merge.seat, toIt);
+          underWay.settled(merge.seat, merge.turn);
+          return log(`goal: ${merge.seat} was not told in the Room of its turn ${merge.turn} (${error instanceof CliError ? error.code : "error"})\n`);
+        }
+        await sleep(pause);
+      }
+    }
+  };
+
+  /** What is told of a run with copies of their own when it has ended. */
+  const outcome: WorkspacesResult = { kind: modules.workspaces?.kind ?? "shared", not_in: [] };
+  /**
+   * What the seats made or changed where git ignores it went to nobody, and would go with their copies: a checkpoint, a build. It is moved
+   * into the record, agents/<seat>/ignored, once no container has the copies. What cannot be moved keeps the copies there.
+   */
+  const keepIgnored = async (found: ReadonlyArray<{ name: string; paths: string[] }>, owner: Owner) => {
+    // git names a folder it ignores with a / at its end, and what is in one that it does not ignore file by file.
+    const paths = found.flatMap(({ name, paths: all }) => all.filter((path) => !path.split("/").some((part) => MADE_AGAIN.test(part) || SECRET.test(part))).map((path) => `${name}/${path.replace(/\/$/u, "")}`));
+    if (!paths.length) return;
+    const taken = await docker(["run", "--rm", "--interactive", "--user", "root", "--volume", `${seatsDir}:${SEATS_DIR}`, plan.image, "sh", "-c", TAKE_IGNORED, "sh", `${owner.uid}:${owner.gid}`], { input: paths.map((path) => `${path}\0`).join("") });
+    try {
+      if (taken.code !== 0) throw new Error(taken.stderr.trim());
+      for (const line of taken.stdout.split("\n").filter(Boolean)) {
+        const [kb, name] = line.split("\t") as [string, string], folder = join(input.out, "agents", name, "ignored");
+        await rm(folder, { recursive: true, force: true });
+        await mkdir(dirname(folder), { recursive: true });
+        // Another disk: copied, and the copy in the layers goes with them.
+        await rename(join(seatsDir, ".kept", name), folder).catch(() => cp(join(seatsDir, ".kept", name), folder, { recursive: true, verbatimSymlinks: true, preserveTimestamps: true }));
+        (outcome.ignored ??= []).push({ seat: name, kb: Number(kb), folder });
+        const names = (await readdir(folder)).slice(0, 6).join(", ");
+        log(`goal: what git ignores goes into no workspace but its agent's own. What ${name} made or changed of it (${Number(kb) < 1_024 ? `${kb} KB` : `${Math.round(Number(kb) / 1_024)} MB`}: ${names}) is in ${folder}\n`);
+      }
+    } catch (error) {
+      layersMayGo = false;
+      log(`goal: what git ignores in the agents' copies could not be moved into the record, so they stay in ${seatsDir} (what a seat changed is in <seat>/upper): ${error instanceof Error ? error.message : "error"}\n`);
+    }
+  };
+
+  /** --merge-on commit: what seats commit while their turns run, merged then. One that does not go in is said when its turn ends. */
+  const mergeCommits = async () => {
+    while (!ended) {
+      for (let waited = 0; waited < COMMITS_EVERY_MS && !ended; waited += 1_000) await sleep(1_000);
+      const running = records.filter((seat) => busy.has(seat.name)).map((seat) => ({ seat: seat.name, turn: seat.turns }));
+      // Not waited for: what is committed while these are checked is in the next batch.
+      if (!ended && running.length) nowMerging(seatWorkspaces!.giveCommitted(running).then(async (merges) => {
+        for (const merge of merges) await merged(null, merge, false);
+      }).catch((error: unknown) => log(`goal: seats' commits were not merged before their turns ended (${error instanceof Error ? error.message : "error"})\n`)));
+    }
   };
 
   /** The checks' container, then each Agent's container and seat; a start that fails closes the Room it opened. */
   const setUp = async () => {
     if (isolated) await startGateway();
+    if (seatWorkspaces) await forkWorkspaces();
     const checker = await startChecks();
     if (checker.code !== 0) throw localError("container_failed", `The checks' container did not start: ${checker.stderr.trim()}`);
+    if (seatWorkspaces) {
+      // The first container that mounts the copies: what Docker says when it cannot.
+      const { code, stderr } = await startMerges();
+      if (code !== 0) throw localError("container_failed", `The container in which turns are merged did not start: ${stderr.trim()}${/mount/i.test(stderr) ? `\n${OVERLAY_NEEDS}` : ""}`);
+      for (const container of [gitsContainer, checks]) await letGitWork(container);
+      // --workspaces own: main's mark of what has merged and passed, which a seat's turn starts from.
+      await seatWorkspaces.prepare();
+    }
     // Isolated, each container forwards its loopback to the gateway; otherwise only a development service is forwarded, to this machine.
     const port = isolated ? GATEWAY_PORTS.sharednet : loopbackPort(base);
     const forwardTo = isolated ? [GATEWAY_ALIAS] : [];
@@ -1440,9 +1788,11 @@ export async function runGoal(
 
     // Every seat: its own container, its own home, its own sign-in, its own seat in the Room.
     for (const seat of records) {
+      if (seatWorkspaces) dependencies.signal?.throwIfAborted();
       const container = containerName(input.roomId, seat.name);
       const started = await startContainer(seat);
       if (started.code !== 0) throw localError("container_failed", `${seat.name}'s container did not start: ${started.stderr.trim()}`);
+      if (seatWorkspaces) await letGitWork(container);
       // An image other than the default one may have no home for the Agents: made here, as root, for the Agents' user.
       const homes = await docker(["exec", "--user", "root", container, "sh", "-c", `mkdir -p ${CONTAINER_HOMES} && chown ${user} ${CONTAINER_HOMES}`]);
       if (homes.code !== 0) throw localError("container_failed", `${seat.name}'s container has no place for homes: ${homes.stderr.trim()}`);
@@ -1517,11 +1867,13 @@ export async function runGoal(
       await setUp();
     } catch (error) {
       const reason = error instanceof Error ? error.message : "error";
-      await client
+      // A person who stops a run leaves its Room open, whenever that is.
+      if (!dependencies.signal?.aborted) await client
         .request("POST", `/rooms/${encodeURIComponent(input.roomId)}/close`, apiKey, { detail: `goal run could not start: ${reason}`.slice(0, 2_000) })
         .catch(() => undefined);
       throw error;
     }
+    layersMayGo = false;
     // A fresh wake log only for a run that started: one that could not leaves the last run's in --out as it was.
     await writeFile(wakeLog, "");
 
@@ -1543,6 +1895,7 @@ export async function runGoal(
         prompt += `\n\n${compiledPrompt(state, false)}`;
       }
       seat.turns += 1;
+      underWay.starts(seat.name, seat.turns, prompt);
       const number = String(seat.turns).padStart(3, "0");
       const directory = join(input.out, "agents", seat.name);
       await mkdir(directory, { recursive: true });
@@ -1559,6 +1912,7 @@ export async function runGoal(
         through: wake?.through ?? input.goalSequence,
         onLine: (line) => {
           reader.line(line);
+          underWay.seen(seat.name);
           // After the Room's log up to now, so that a claim made just before a write is known when the write comes in.
           if (view) void feed(() => view.harness(seat.name, line));
           writes = writes.then(() => appendFile(stream, `${line}\n`));
@@ -1598,7 +1952,8 @@ export async function runGoal(
           cut_by_end: cut,
         })}\n`,
       );
-      return { failed, started: reader.started };
+      // `timeout` stopped it, as --turn-limit has it: that is how long a turn is, so what it did is a turn's work.
+      return { failed, started: reader.started, cut, limit: failed && turnLimitSeconds !== null && result.code === 124 };
     };
 
     /** What the module slots add to a wake: what has been asked of the seat, and who is doing what. */
@@ -1634,7 +1989,8 @@ export async function runGoal(
         for (let waited = 0; waited < probe.everyMs && !ended; waited += 5_000) await sleep(Math.min(5_000, probe.everyMs - waited));
         if (ended) break;
         const startedAt = dependencies.now().toISOString();
-        const result = await exec(null, ["sh", "-c", probe.command]);
+        const result = await onTeamsWork(probe.command, true);
+        if (seatWorkspaces && result.code === 124 && !ended) log(`goal: the probe had not ended after ${PROBE_LIMIT_S / 60} min, and was stopped, as nothing goes into the workspace while it runs\n`);
         const content = probeMessage(result.stdout);
         let posted = false;
         if (content && !ended) {
@@ -1652,8 +2008,8 @@ export async function runGoal(
     // --claims standing: whose claim stands (kept by the watcher), when the last turn ended, and wakes not taken per seat.
     const board = claims === "standing" ? new ClaimBoard(records) : null;
     const { imperative } = claimsInWords(input.until);
-    /** Nobody has worked for a while. */
-    const quiet = () => busy.size === 0 && dependencies.now().getTime() - idleSince >= QUIET_MS;
+    /** Nobody has worked for a while, and no turn is on its way into the workspace. */
+    const quiet = () => busy.size === 0 && merging.size === 0 && dependencies.now().getTime() - idleSince >= QUIET_MS;
     let idleSince = 0;
     const heldWakes: Record<string, number> = {};
 
@@ -1732,6 +2088,9 @@ export async function runGoal(
       /** The seat's prompt is the whole opening, and no turn has worked yet. */
       let unopened = !taken;
       let failedInARow = 0;
+      /** The seat's last turn on its way into the workspace. In a relay the next seat begins with it there. */
+      let goingIn: Promise<void> = Promise.resolve();
+      const passOn = () => void goingIn.then(() => relay?.pass(seat.name));
       /** A rest the end of the run cuts short. */
       const restUnlessEnded = async (ms: number) => {
         for (let left = ms; left > 0 && !ended; left -= 1_000) await sleep(Math.min(1_000, left));
@@ -1740,6 +2099,7 @@ export async function runGoal(
       const restAfterFailure = async (what: string) => {
         // The clock is read only on this path: a run in which nothing fails reads it exactly as often as before.
         if (!downSince.has(seat.name)) downSince.set(seat.name, dependencies.now().getTime());
+        underWay.down(seat.name, true);
         failedInARow += 1;
         if (what === "wait") seat.health.failed_waits += 1;
         seat.health.longest_failed_streak = Math.max(seat.health.longest_failed_streak, failedInARow);
@@ -1750,6 +2110,7 @@ export async function runGoal(
         if (failedInARow >= FAILED_TURNS_NOTED) log(`goal: ${seat.name} works again after ${failedInARow} failures in a row\n`);
         failedInARow = 0;
         upAgain(seat);
+        underWay.down(seat.name, false);
       };
       await relay?.turn(seat.name);
       if (alone && before > 0) comesAfter.add(seat.name);
@@ -1761,12 +2122,34 @@ export async function runGoal(
           break;
         }
         const asked = seat.session_id;
+        // --workspaces own: a turn starts from what the others have merged, and what it changed is merged when it ends.
+        const takenIn = seatWorkspaces ? await seatWorkspaces.takeIn(seat.name) : null;
+        const reminder = reminders.get(seat.name);
+        const first = [takenIn, reminder ? `As you were told before: ${reminder}` : null].filter(Boolean);
         busy.add(seat.name);
-        const { failed, started } = await runTurn(seat, prompt, wake).finally(() => {
+        const { failed, started, cut, limit } = await runTurn(seat, first.length ? [...first, prompt].join("\n\n") : prompt, wake).finally(() => {
           busy.delete(seat.name);
           slots.give();
           if (board) idleSince = dependencies.now().getTime();
         });
+        // One that broke off is tried again, and goes in whole when that has ended.
+        const whole = !cut && (!failed || limit);
+        if (whole) cutShort.delete(seat.name);
+        else cutShort.set(seat.name, cut ? "the end of the run cut its last turn short" : "its last turn broke off");
+        // Not waited for: the seat's next turn may start while this one is being checked. One that fails here is given again at the end.
+        if (seatWorkspaces && whole && !ended) {
+          const turn = seat.turns;
+          goingIn = nowMerging(underWay.merging(seat.name, seatWorkspaces.give(seat.name, turn).then((merge) => merged(seat, limit ? { ...merge, limit: true } : merge, true)))
+            .catch((error: unknown) => {
+              underWay.settled(seat.name, turn);
+              didNotGoIn(seat.name, turn, error);
+              log(`goal: ${seat.name}'s turn was not merged (${error instanceof Error ? error.message : "error"})\n`);
+            })
+            .finally(() => {
+              // The seat may just have been told of it: the team is quiet from here on, not from when the turn ended.
+              if (board) idleSince = dependencies.now().getTime();
+            }));
+        }
         // A wake is acknowledged when its turn has happened: a failed turn keeps it, with its prompt, for the next try.
         if (!failed && wake?.wake_id) await exec(seat, ["sharednet", "ack", wake.wake_id, "--json"]);
         if (taken) {
@@ -1796,14 +2179,14 @@ export async function runGoal(
         if (failed) {
           await restAfterFailure("turn");
           // A seat that cannot work does not keep the others from theirs.
-          if (failedInARow >= FAILED_TURNS_NOTED) relay?.pass(seat.name);
+          if (failedInARow >= FAILED_TURNS_NOTED) passOn();
           continue;
         }
         unopened = false;
         worksAgain();
         if (entering !== null) {
           comesAfter.delete(seat.name);
-          relay?.pass(seat.name);
+          passOn();
           // The Room opens to all of them at once: what is done together would only be in the way of who still looks.
           await relay?.over();
           if (ended) break;
@@ -1836,6 +2219,15 @@ export async function runGoal(
             continue;
           }
           if (raw.fired.includes("closed")) return;
+          const mine = raw.messages.filter((message) => (toldAlone.get(message.content.trim()) ?? seat.name) === seat.name);
+          if (mine.length < raw.messages.length) {
+            // What the runner said to another seat alone.
+            raw = { ...raw, messages: mine };
+            if (mine.length === 0 && !raw.fired.some((label) => label.startsWith("after "))) {
+              if (raw.wake_id) await exec(seat, ["sharednet", "ack", raw.wake_id, "--json"]);
+              continue;
+            }
+          }
           if (looks.length > 0 && raw.messages.length === 0 && raw.fired.some((label) => label.startsWith("after "))) {
             if (!board!.stands(seat.name) && quiet()) {
               wake = raw;
@@ -1887,8 +2279,10 @@ export async function runGoal(
       }).finally(() => {
         relay?.pass(seat.name);
         upAgain(seat);
+        underWay.gone(seat.name);
       }),
     );
+    const committing = ownWorkspaces?.mergeOn === "commit" ? mergeCommits() : null;
     const probing = probeLoop().catch((error: unknown) => {
       log(`goal: the probe stopped (${error instanceof Error ? error.message : "error"})\n`);
     });
@@ -1917,7 +2311,7 @@ export async function runGoal(
       log(`goal: the runner's table stopped (${error instanceof Error ? error.message : "error"})\n`);
     });
 
-    const watched = await goalWatch(
+    const watching = goalWatch(
       client,
       memberToken,
       apiKey,
@@ -1927,27 +2321,120 @@ export async function runGoal(
         ...(messageRouting === "mentions-only" || messageRouting === "board" ? { feedbackToClaimant: true } : {}),
         // Every seat that joined has to stand by the claim; a seat that never joined cannot say it.
         ...(saidBy === "all" ? { claimsByAll: records.flatMap((seat) => (seat.member_id ? [seat.member_id] : [])) } : {}),
-        ...(board ? { standing: { board, quiet: () => busy.size === 0 && dependencies.now().getTime() - idleSince >= QUIET_MS } } : {}),
+        ...(board ? { standing: { board, quiet } } : {}),
       },
       {
         now: dependencies.now,
         ...(dependencies.sleep ? { sleep: dependencies.sleep } : {}),
+        ...(seatWorkspaces && dependencies.signal ? { signal: dependencies.signal } : {}),
+        ...(seatWorkspaces ? { workOut: () => underWay.out() } : {}),
         stderr: log,
         // A check runs in its own container, on the shared workspace: what one Agent installed for itself does not count.
         check: async (command) => {
-          const result = await exec(null, ["sh", "-c", command]);
+          const result = await onTeamsWork(command);
           return { exitCode: result.code, output: `${result.stdout}${result.stderr}` };
         },
         spend,
       },
     );
+    // With copies of their own, what the seats have done is kept also when the watch ends without the goal's end: the person has
+    // stopped the run, or the service is gone.
+    let broken: { error: unknown } | null = null;
+    const watched = seatWorkspaces
+      ? await Promise.race([watching, stoppedBy(dependencies.signal)]).catch((error: unknown) => {
+          broken = { error };
+          watching.catch(() => undefined);
+          return null;
+        })
+      : await watching;
     ended = true;
     slots.open();
-    // Stopping the containers ends every turn and every wait still running.
-    await docker(["stop", "--time", "5", ...containers]);
-    await Promise.all(seats);
-    await probing;
+    /** The run was stopped, during the watch or since: no check is waited for any more, and what one has not passed is not merged. */
+    const stopped = () => broken !== null || (seatWorkspaces !== null && dependencies.signal?.aborted === true);
+    const stopChecks = async () => {
+      if (!stopped()) return;
+      seatWorkspaces!.halt();
+      await stopRunning(checkMark);
+    };
+    /** Stops what still runs of the checks and probes with this mark, wherever they run. */
+    const stopRunning = async (mark: string) => {
+      for (const container of ownWorkspaces ? [checks, gitsContainer] : [checks]) await exec(null, ["sh", "-c", stopMarked(mark)], { container });
+    };
+    /** Waits for work that a check may hold up. */
+    let waited = 0;
+    const finishing = async <T>(work: Promise<T>): Promise<T> => {
+      // An error it ends with while the checks are being stopped is taken up below; until then it is not nobody's, which would end the program.
+      work.catch(() => undefined);
+      for (let done = !seatWorkspaces; !done; ) {
+        await stopChecks();
+        done = await Promise.race([work.then(() => true), sleep(1_000).then(() => false)]);
+        if (!done && (waited += 1) === FINISHING_NOTED_S && !stopped()) log(`goal: the goal has ended; what the last turns did is still being merged${ownWorkspaces?.mergeCheck || ownWorkspaces?.handInCheck ? " and checked" : ""}. Ctrl-C ends that, and keeps what each agent has done\n`);
+      }
+      return work;
+    };
+    await stopChecks();
+    if (seatWorkspaces) await stopRunning(probeMark);
+    // Stopping the containers ends every turn and every wait still running; with copies of their own, that of the runner's git stays for the last merges.
+    const seatsOnly = records.map((seat) => containerName(input.roomId, seat.name));
+    await docker(["stop", "--time", broken ? "1" : "5", ...(seatWorkspaces ? seatsOnly : containers)]);
+    await finishing(Promise.all(seats));
+    await finishing(probing);
     await tabling;
+    await finishing(Promise.resolve(committing));
+    if (seatWorkspaces) {
+      const why = (error: unknown) => (error instanceof Error ? error.message : "error");
+      const last = (of: readonly SeatRecord[], merge: (seat: SeatRecord) => Promise<Merge>) => finishing(Promise.all(of.map((seat) =>
+        merge(seat).then((one) => merged(seat, one, false)).catch((error: unknown) => {
+          didNotGoIn(seat.name, seat.turns, error);
+          log(`goal: ${seat.name}'s last turn was not merged (${why(error)})\n`);
+        }))));
+      await finishing(Promise.all(merging));
+      await seatWorkspaces.unlock(records.map((seat) => seat.name));
+      if (broken) await last(records, (seat) => seatWorkspaces.keep(seat.name, seat.turns));
+      else {
+        // A last turn that ended by itself is merged like any other. Then those that the end cut short, or that broke off: half done, so only
+        // with a merge check to say which may go in. Then each seat's last state is kept as refs/seats/<seat>, and the hand-in check is run.
+        await last(records.filter((seat) => !cutShort.has(seat.name)), (seat) => seatWorkspaces.give(seat.name, seat.turns));
+        await last(records.filter((seat) => cutShort.has(seat.name)), (seat) => ownWorkspaces?.mergeCheck ? seatWorkspaces.give(seat.name, seat.turns, true) : seatWorkspaces.keep(seat.name, seat.turns));
+      }
+      const names = records.map((seat) => seat.name);
+      const unsaved = await finishing(seatWorkspaces.finish(names));
+      if (ownWorkspaces?.handInCheck && !broken) {
+        await finishing(seatWorkspaces.handIn(ownWorkspaces.handInCheck)).then(async (merges) => {
+          for (const merge of merges) await merged(null, merge, false);
+          const undone = merges.filter((merge) => merge.outcome === "undone").map(({ seat, turn }) => ({ seat, turn }));
+          outcome.hand_in = merges.some((merge) => merge.outcome === "never_passed") ? "never_passed" : merges.some((merge) => merge.outcome === "refused") ? "not_run" : undone.length ? "undone" : "passed";
+          if (undone.length) outcome.undone = undone;
+          if (outcome.hand_in === "never_passed") log(`goal: \`${ownWorkspaces.handInCheck}\` fails on the workspace as the run ended, and as it started, so no turn was undone for it\n`);
+          else if (undone.length) log(`goal: \`${ownWorkspaces.handInCheck}\` failed on the workspace as the run ended, so ${undone.length === 1 ? "a turn was" : "turns were"} taken out again until it passed: ${[...new Set(undone.map(({ seat, turn }) => `${seat}'s turn ${turn}`))].join(", ")}. As the run ended, the workspace is refs/sharednet/ended\n`);
+        }).catch((error: unknown) => {
+          outcome.hand_in = "not_run";
+          log(`goal: the hand-in check was not carried through (${why(error)})\n`);
+        });
+      }
+      for (const note of await finishing(seatWorkspaces.notes())) log(`goal: ${note}\n`);
+      for (const { turn, seat, dropped } of tookOut.values()) log(`goal: ${seat}'s turn ${turn} took out of its own copy what had gone into the workspace before (its turn${dropped!.length > 1 ? "s" : ""} ${dropped!.join(", ")}). That is still in the workspace\n`);
+      for (const { name, turns } of records) {
+        const files = await finishing(seatWorkspaces.left(name)).catch(() => [] as string[]);
+        const more = seatWorkspaces.notKept.get(name);
+        if (!files.length && !more) continue;
+        const last = lastMerge.get(name), kept = `refs/seats/${runName}/${name}`, came = outcome.undone?.some(({ seat }) => seat === name) ? "undone" : last?.outcome ?? "cut";
+        outcome.not_in.push({ seat: name, turn: last?.turn ?? turns, outcome: came, files: [...new Set([...files, ...more ?? []])], kept, ...(more ? { copy: join(seatsDir, name, "upper") } : {}) });
+        if (!files.length) continue;
+        const after = "it was written after its last turn had gone in";
+        const said: Partial<Record<MergeOutcome, string>> = { merged: after, nothing: after, undone: "it was taken out again", cut: cutShort.get(name) ?? "it was not merged", conflict: "its last turn conflicts with what others did", unresolved: "a conflict in its copy is not settled", check_failed: "the merge check fails on its last turn", refused: "its last turn could not go in" };
+        log(`goal: not in the workspace: what ${name} changed in ${files.slice(0, 6).join(", ")}${files.length > 6 ? ` and ${files.length - 6} more` : ""} (${said[came]}). It is kept: git diff HEAD...${kept}\n`);
+      }
+      layersMayGo = unsaved.length === 0;
+      if (!layersMayGo) log(`goal: not all the seats did is in the workspace's repository, so their copies stay in ${seatsDir} (what a seat changed is in <seat>/upper):\n${unsaved.map((one) => `  ${one}\n`).join("")}`);
+      else if (stopped()) log(`goal: the workspace has what was merged, and each agent's last state is in its repository: refs/seats/${runName}/<agent>\n`);
+      const ignored = layersMayGo ? await Promise.all(names.map(async (name) => ({ name, paths: await seatWorkspaces.ignored(name).catch(() => [] as string[]) }))) : [];
+      await docker(["exec", "--user", "root", "--workdir", MAIN_DIR, gitsContainer, "sh", "-c", GIVE_BACK, "sh", user]);
+      const owner = await stat(input.out);
+      await docker(["stop", "--time", stopped() ? "1" : "5", checks, gitsContainer]);
+      await keepIgnored(ignored, owner);
+    }
+    if (broken || !watched) throw (broken as { error: unknown } | null)?.error;
 
     // Each Agent's own trace is its home: Codex keeps sessions in ~/.codex, Claude Code in ~/.claude, Gemini in ~/.gemini.
     for (const seat of records) {
@@ -2056,12 +2543,13 @@ export async function runGoal(
           totals: { ...(episode.totals as object), tokens: spend(), cached_tokens: records.reduce((sum, seat) => sum + seat.usage.cached, 0) },
           // Only a run that was asked to resume a swarm says so: which seats were taken up again, and why the others were not.
           ...(resumeRecord ? { resume: resumeRecord } : {}),
+          ...(seatWorkspaces ? { workspaces: outcome } : {}),
         },
         null,
         2,
       )}\n`,
     );
-    return { ...watched, agents: records, tokens: spend(), ...(resumeRecord ? { resume: resumeRecord } : {}) };
+    return { ...watched, agents: records, tokens: spend(), ...(resumeRecord ? { resume: resumeRecord } : {}), ...(seatWorkspaces ? { workspaces: outcome } : {}) };
   } finally {
     ended = true;
     slots.open();
@@ -2070,7 +2558,26 @@ export async function runGoal(
       await docker(["rm", "--force", names.gateway]);
       await docker(["network", "rm", names.network]);
     }
+    if (seatWorkspaces) {
+      await docker(["volume", "rm", "--force", ...copyVolumes(input.roomId, records, modules.workspaces!.kind)]);
+      // The layers hold the seats' files and overlay's own: removed as root. A run that broke off while its seats worked keeps them.
+      if (layersMayGo) {
+        await docker(["run", "--rm", "--user", "root", "--volume", `${seatsDir}:${SEATS_DIR}`, plan.image, "sh", "-c", `find ${SEATS_DIR} -mindepth 1 -maxdepth 1 -exec rm -rf {} +`]);
+        await rm(seatsDir, { recursive: true, force: true }).catch(() => undefined);
+      } else if ((await readFile(join(seatsDir, ".room"), "utf8").catch(() => "")).startsWith(`${input.roomId}\n`)) {
+        // They stay, and nobody works on them any more.
+        await writeFile(join(seatsDir, ".room"), `${input.roomId}\n${ENDED}\n`).catch(() => undefined);
+      }
+    }
   }
+}
+
+/** Rejects with the signal's reason when it is given; never settles otherwise. */
+function stoppedBy(signal: AbortSignal | undefined): Promise<never> {
+  return new Promise((_, reject) => {
+    if (signal?.aborted) reject(signal.reason);
+    signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
 }
 
 /** The usage in a Codex home's session file for one session, read after the run. */
