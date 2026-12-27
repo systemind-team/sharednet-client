@@ -236,6 +236,11 @@ export function storedSessionFromStart(
   };
 }
 
+/** The sessions saved on this machine for one service. */
+export async function savedSessions(paths: StoragePaths, baseUrl: string): Promise<StoredSession[]> {
+  return (await listSessions(paths)).filter((session) => sameOrigin(session.base_url, baseUrl));
+}
+
 export async function selectSession(
   paths: StoragePaths,
   baseUrl: string,
@@ -254,9 +259,7 @@ export async function selectSession(
     return selected;
   }
 
-  const usable = (await listSessions(paths)).filter(
-    (session) => sameOrigin(session.base_url, baseUrl),
-  );
+  const usable = await savedSessions(paths, baseUrl);
   if (usable.length !== 1) {
     throw localError(
       "session_selection_required",

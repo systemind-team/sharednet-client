@@ -67,18 +67,22 @@ sharednet goal run TASK.md --agent codex --agent codex --agent codex \
    the check passes. A good check is fast, and prints *why* it fails: that output is posted
    back into the Room.
 
-2. **Start a session and run the goal** from inside that directory:
+2. **Run the goal** from inside that directory:
 
    ```bash
    cd my-goal
-   SID=$(npx -y sharednet@latest session start --runtime custom --new --json | python3 -c 'import json,sys; print(json.load(sys.stdin)["session_id"])')
-   npx -y sharednet@latest goal run TASK.md --session "$SID" \
+   npx -y sharednet@latest goal run TASK.md \
      --agent codex --agent codex --agent claude-code \
      --until "check: python3 check.py" --until "said: DONE" --until "after: 60m" --until "budget: 2M tokens"
    ```
 
    The command prints the Room id (`rom_…`), and then which seats joined. It returns when the
    goal has ended, with what ended it.
+
+   The run works under a session of its own, which it registers with your sign-in. If exactly
+   one session is saved on this machine it uses that one, and `--session i_…` (or
+   `SHAREDNET_SESSION`) names another. Before 0.1.19 a machine with no saved session, or with
+   several, had to name one.
 
 3. **Watch it** in the Dashboard, where the Room has the name of your directory. Read the
    result in your workspace, and the full record in `runs/rom_…/`.
@@ -199,7 +203,10 @@ hold back room for the reply out of the same window. `episode.json` records them
 benchmark's task image with the harness added. It needs `node` (22.18 or newer) on `PATH`, the
 harness of each driver you use (`codex`, `claude`, `gemini`), `sh` and `git`. `--agent-user <user>` names the
 user the agents and the checks run as in it (default `node`, the default image's user). The
-runner makes `/home/agents` for that user if the image has none.
+runner makes `/home/agents` for that user if the image has none. On Linux a mounted directory
+keeps its owner, so `node` (uid 1000) cannot write a workspace that belongs to another user;
+from 0.1.19 the agents then run as the workspace's owner, and the run says so. Before 0.1.19,
+pass `--agent-user "$(id -u):$(id -g)"` there.
 
 For `goal run` without a harness mode or with a `research/*` mode, omitting `--turn-limit`
 leaves each turn without a time limit of its own. `--turn-limit 45m` stops a single turn
@@ -319,7 +326,7 @@ a harness keeps its sessions in its home (Codex in `.codex/sessions/`, Claude Co
 ones.
 
 ```sh
-sharednet goal run NEXT.md --session "$SID" --resume-from runs/rom_… \
+sharednet goal run NEXT.md --resume-from runs/rom_… \
   --agent codex --agent codex --agent codex \
   --until 'check: python3 check.py' --until 'said: DONE' --until 'after: 2h'
 ```
@@ -381,7 +388,7 @@ files that are already there.
 ## The next goal in the same Room (`--room`)
 
 ```sh
-sharednet goal run NEXT.md --session "$SID" --resume-from runs/rom_AbCdEf1234 --room rom_AbCdEf1234 \
+sharednet goal run NEXT.md --resume-from runs/rom_AbCdEf1234 --room rom_AbCdEf1234 \
   --agent codex --agent codex --until 'said: DONE' --until 'after: 2h'
 ```
 
@@ -501,7 +508,11 @@ sensitive even though credential files are excluded.
   /tmp/dc/config.json`, then put `DOCKER_CONFIG=/tmp/dc` in front of the command. That run
   uses Docker's default context, and once the image exists you can leave the prefix off.
 - **`agent_auth_missing`:** see the sign-ins above.
-- **`session_selection_required`:** pass `--session i_…`, as in the quick start.
+- **`workspace_not_writable`:** the workspace belongs to root, or its file system refuses the
+  agents. Use a directory that belongs to you, or name a user who can write it with
+  `--agent-user`. Before 0.1.19 this showed up as `join_failed` with `service_unavailable`.
+- **`session_selection_required`:** the command found no saved session, or several: pass
+  `--session i_…`, from `sharednet session start --runtime custom --new`. From 0.1.19 `goal run` needs none.
 - **The run ends at once:** the check already passes in that workspace. Start from a fresh
   directory.
 - **Agents hit GitHub's rate limit:** unauthenticated GitHub API calls from one machine
@@ -509,7 +520,6 @@ sensitive even though credential files are excluded.
 
 ## Known limits
 
-- Claude Code agents are covered by tests but have not yet run in a live goal, isolated or not.
-- `goal run` has been run on macOS with Docker Desktop; Linux is untested.
+- `goal run` is used on Linux and on macOS with Docker Desktop. Windows is untested.
 - A budget is judged when turns end, so it can be passed by up to one turn per agent. The
   record's final numbers come from each agent's own session files, and are exact.

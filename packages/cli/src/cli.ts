@@ -22,7 +22,7 @@ import { parseActivityView, parseTaskBoard, parseTaskJudge } from "./modules/sta
 import { parseRoster } from "./modules/team.ts";
 import { parseClaims } from "./modules/standing.ts";
 import { parseTopology } from "./modules/topology.ts";
-import { refreshIfNeeded, registerInstance, resolveApiKey, selectSession } from "./session.ts";
+import { refreshIfNeeded, registerInstance, resolveApiKey, savedSessions, selectSession } from "./session.ts";
 import { deleteSession, getStoragePaths, type StoragePaths, type StoredSession } from "./storage.ts";
 import type { ProcessProbe } from "./process-identity.ts";
 import type { WakeServiceControl } from "./serve-service.ts";
@@ -351,6 +351,42 @@ async function withSelectedSession<T>(
     }
     throw error;
   }
+}
+
+/**
+ * The session a goal run works under. A named one (`--session`, SHAREDNET_SESSION), or the only one saved on this
+ * machine, is used as every other command uses it. With none saved, several and none named, or one the service no
+ * longer knows, the run registers its own: the session only stands for the runner, so there is nothing to choose, and
+ * a machine that has just signed in has none to offer.
+ */
+async function withRunnerSession<T>(
+  globals: GlobalArguments,
+  dependencies: ResolvedDependencies,
+  apiKey: string,
+  callback: (client: ApiClient, session: StoredSession, paths: StoragePaths) => Promise<T>,
+): Promise<T> {
+  if (globals.sessionId || dependencies.env.SHAREDNET_SESSION?.trim()) {
+    return withSelectedSession(globals, dependencies, callback);
+  }
+  const baseUrl = resolveBaseUrl(dependencies.env.SHAREDNET_BASE_URL);
+  const paths = getStoragePaths(dependencies.env);
+  const [only, ...others] = await savedSessions(paths, baseUrl);
+  if (only && others.length === 0) {
+    // Refused is forgotten: `sharednet local` keeps its sessions in memory, so one saved before a restart is gone.
+    const live = await refreshIfNeeded(new ApiClient(baseUrl, dependencies.fetch), paths, only, dependencies.now()).catch((error: unknown) => {
+      if (error instanceof CliError && error.exitCode === 3) return null;
+      throw error;
+    });
+    if (live) return withSelectedSession({ ...globals, sessionId: live.instance_id }, dependencies, callback);
+  }
+  const { session } = await registerInstance(dependencies.env, dependencies.fetch, paths, baseUrl, {
+    runtimeOverride: "custom",
+    forceNew: true,
+    freshWhenUndetected: false,
+    apiKey,
+  });
+  dependencies.stderr(`goal: no session was named, so this run has its own, ${session.instance_id}\n`);
+  return withSelectedSession({ ...globals, sessionId: session.instance_id }, dependencies, callback);
 }
 
 async function startSession(
@@ -870,7 +906,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
     dependencies.stderr,
   );
   const limited: ResolvedDependencies = { ...dependencies, fetch: withRequestLimit(dependencies.fetch) };
-  return withSelectedSession(globals, limited, async (client, session) => {
+  return withRunnerSession(globals, limited, apiKey, async (client, session) => {
     let roomId: string;
     let started: Awaited<ReturnType<typeof startGoal>>;
     if (sameRoom === undefined) {
@@ -1019,7 +1055,7 @@ async function goalServeDemoCommand(
     dependencies.stderr,
   );
   const limited: ResolvedDependencies = { ...dependencies, fetch: withRequestLimit(dependencies.fetch) };
-  return withSelectedSession(globals, limited, async (client, session) => {
+  return withRunnerSession(globals, limited, apiKey, async (client, session) => {
     const created = await client.request<{ room?: { id?: string } }>(
       "POST",
       "/rooms",
