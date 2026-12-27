@@ -12,6 +12,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ApiClient } from "./api-client.ts";
 import { resolveGoalRunHarnessMode } from "./harness-modes.ts";
 import {
+  alonePrompt,
   AGENT_DOCKERFILE,
   DEFAULT_IMAGE,
   GATEWAY_IMAGE,
@@ -1494,6 +1495,73 @@ describe("a turn that fails", () => {
     expect(health.down_s).toBeGreaterThan(0);
     const episode = JSON.parse(await readFile(join(out, "episode.json"), "utf8")) as { agents: Array<{ health: unknown }> };
     expect(episode.agents[0]!.health).toEqual(health);
+  });
+});
+
+describe("a first turn alone (--first-turn alone)", () => {
+  const seats = parseAgents(["codex:gpt-test", "codex:gpt-test"]);
+  const input = { seat: seats[0]!, seats, roomId: ROOM, goal: "Make the tests pass.", goalSequence: 1, until: ["said DONE", "after 1h"] };
+
+  it("tells a seat the goal and nothing of who else is there, and opens the Room without saying the goal again", () => {
+    const first = alonePrompt({ goal: input.goal, name: input.seat.name });
+    expect(first).toContain("Make the tests pass.");
+    expect(first).toContain("This turn is yours alone");
+    // Its own name it is told: left to guess, two seats sign the same one and overwrite each other's file.
+    expect(first).toContain("Your name is codex-1");
+    for (const word of ["codex-2", ROOM, "sharednet say", "DONE"]) expect(first).not.toContain(word);
+
+    const opened = openingPrompt({ ...input, firstTurn: "alone" });
+    expect(opened).toContain("The Room is open to you now.");
+    expect(opened).toContain("codex-2");
+    expect(opened).toContain("The goal is the one you began with (message #1).");
+    expect(opened).not.toContain("Make the tests pass.");
+    expect(opened).toContain("how you work together is up to you");
+    expect(opened).not.toContain("Agree in the Room who does what");
+    // Left out, no word of the opening changes.
+    expect(openingPrompt({ ...input, firstTurn: "room" })).toBe(openingPrompt(input));
+  });
+
+  it("gives each seat its turn alone and then the Room, without a wait between them", async () => {
+    const out = await temporary();
+    const plan: RunPlan = {
+      image: DEFAULT_IMAGE,
+      agents: parseAgents(["claude-code", "claude-code"]),
+      workspace: await temporary(),
+      cli: { root: "/opt/cli", entry: "src/main.ts" },
+      codexAuth: null,
+      claudeAuth: "ANTHROPIC_API_KEY",
+    };
+    const seat1 = containerName(ROOM, "claude-code-1");
+    const { docker, calls } = fakeDocker((call, command) => {
+      if (command[0] === "sharednet" && command[1] === "join") return { stdout: JSON.stringify({ member_id: call.args.includes(seat1) ? "i_ClaudeOne01" : "i_ClaudeTwo02" }) };
+      if (command[0] === "sharednet" && command[1] === "wait") return { stdout: JSON.stringify({ wake_id: null, fired: ["closed"], from: 1, through: 1, events: [{ kind: "closed" }], messages: [] }) };
+      return {};
+    });
+    const goal = { message_id: "msg_goal000001", sequence: 1, until: ["after 2h"], started_at: "2026-10-05T12:00:00.000Z", ended_by: null };
+    let tick = Date.parse("2026-10-05T12:00:00.000Z");
+    const client = {
+      async request(method: string, path: string, _token: string, body?: unknown) {
+        if (method === "GET" && path === `/rooms/${ROOM}`) {
+          const over = calls.filter(call => call.args.includes("claude")).length >= 4;
+          return { room: { id: ROOM, state: over ? "closed" : "open", goal: over ? { ...goal, ended_by: { trigger: "after 2h", at: new Date(tick).toISOString() } } : goal }, memberships: [] };
+        }
+        if (method === "POST" && path === `/rooms/${ROOM}/close`) return { room: { state: "closed", goal: { ...goal, ended_by: { ...(body as object), at: new Date(tick).toISOString() } } } };
+        return { items: [] };
+      },
+    } as unknown as ApiClient;
+    await runGoal(
+      client, "sni_owner-seat", OWNER_KEY,
+      { plan, roomId: ROOM, inviteToken: INVITE, goal: "Read it all.", goalSequence: 1, until: goal.until, baseUrl: "https://www.sharednet.ai", out, checkEveryMs: 60_000, quietChecks: true, firstTurn: "alone" },
+      { docker, now: () => new Date((tick += 1_000)), sleep: async () => undefined },
+    );
+    const mine = calls.filter(call => call.args.includes(seat1));
+    const turns = mine.filter(call => call.args.includes("claude"));
+    expect(turns).toHaveLength(2);
+    expect(turns[0]!.input).toBe(alonePrompt({ goal: "Read it all.", name: "claude-code-1" }));
+    expect(turns[1]!.input).toContain("The Room is open to you now.");
+    const between = mine.slice(mine.indexOf(turns[0]!), mine.indexOf(turns[1]!));
+    expect(between.some(call => call.args.includes("wait"))).toBe(false);
+    expect(JSON.parse(await readFile(join(out, "episode.json"), "utf8"))).toMatchObject({ first_turn: "alone" });
   });
 });
 

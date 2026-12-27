@@ -10,6 +10,7 @@ import { CliError, asCliError, localError } from "./errors.ts";
 import { READ_OPTIONS, isGuestVerb, messageQueryFrom, runGuestVerb, type CommandRunner, type GuestDependencies } from "./guest.ts";
 import { login } from "./login.ts";
 import { goalExport, goalWatch, parseUntilList, readGoalFile, startGoal, withRequestLimit } from "./goal.ts";
+import { apart, isFirstTurn } from "./modules/first-turn.ts";
 import { readResumeSource } from "./goal-resume.ts";
 import { CLAUDE_EFFORTS, REASONING_EFFORTS, cliPackage, codexApi, discoverCodeProvenance, dockerRunner, isolationNames, parseAgents, parseDisallowedTools, prepareRun, runContainers, runGoal, type CodeProvenance, type DockerRunner, type ClaudeEffort, type MessageRouting, type ReasoningEffort } from "./goal-run.ts";
 import { assertServeDemoGoalUnaddressed, parseServeDemoAgents, runServeGoalDemo, type ServeKickoff } from "./goal-serve-demo.ts";
@@ -149,6 +150,7 @@ const optionValueNames = new Set([
   "loop",
   "rest",
   "said-by",
+  "first-turn",
   "seats",
   "claims",
   "message-routing",
@@ -712,7 +714,7 @@ export async function sayNextGoal(client: ApiClient, apiKey: string, runnerToken
 }
 
 async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments, dependencies: ResolvedDependencies): Promise<unknown> {
-  assertOnlyOptions(parsed, ["agent", "until", "workspace", "out", "name", "image", "agent-user", "isolate", "model-api", "check-every", "quiet-checks", "web-search", "turn-limit", "active-turns", "turn-policy", "loop", "rest", "said-by", "claims", "seats", "type", "mention-gate", "task-gate", "message-routing", "harness-mode", "reasoning-effort", "claude-effort", "context-window", "compact-at", "task-judge", "task-board", "roster", "activity-view", "topology", "message-schema", "probe", "probe-every", "disallow-tools", "resume-from", "earlier-rooms", "room"]);
+  assertOnlyOptions(parsed, ["agent", "until", "workspace", "out", "name", "image", "agent-user", "isolate", "model-api", "check-every", "quiet-checks", "web-search", "turn-limit", "active-turns", "turn-policy", "loop", "rest", "said-by", "first-turn", "claims", "seats", "type", "mention-gate", "task-gate", "message-routing", "harness-mode", "reasoning-effort", "claude-effort", "context-window", "compact-at", "task-judge", "task-board", "roster", "activity-view", "topology", "message-schema", "probe", "probe-every", "disallow-tools", "resume-from", "earlier-rooms", "room"]);
   const requestedType = roomType(parsed);
   const namedMode = option(parsed, "harness-mode");
   const turnPolicy = option(parsed, "turn-policy") ?? "legacy";
@@ -725,6 +727,9 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   if (loop === "self" && (namedMode !== undefined || requestedType === "compiled" || turnPolicy !== "legacy")) throw localError("invalid_arguments", "--loop self is for plain board Rooms: not a frozen --harness-mode, a compiled Room or --turn-policy cooperative-v1.");
   const restMs = parsed.options.has("rest") ? parseDuration(option(parsed, "rest"), "--rest") : undefined;
   // Whose claim ends the Goal: the first seat to say it (any, as always), or every seat together (all).
+  const firstTurn = option(parsed, "first-turn") ?? "room";
+  if (!isFirstTurn(firstTurn)) throw localError("invalid_arguments", "--first-turn is room, alone or relay.");
+  if (apart(firstTurn) && (namedMode !== undefined || requestedType === "compiled" || turnPolicy !== "legacy")) throw localError("invalid_arguments", "--first-turn alone and relay are for plain board Rooms: not a frozen --harness-mode, a compiled Room or --turn-policy cooperative-v1.");
   const saidBy = option(parsed, "said-by") ?? "any";
   if (saidBy !== "any" && saidBy !== "all") throw localError("invalid_arguments", "--said-by is any or all.");
   if (saidBy === "all" && (namedMode !== undefined || requestedType === "compiled")) throw localError("invalid_arguments", "--said-by all is for plain board Rooms: not a frozen --harness-mode or a compiled Room.");
@@ -779,7 +784,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   if (parsed.positionals.length !== 1) {
     throw localError(
       "invalid_arguments",
-      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model][=<seat name>] [--agent claude-code|gemini[:model][=<seat name>]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--active-turns <n>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--said-by any|all [--claims standing|literal]] [--seats guests|own] [--reasoning-effort none|minimal|low|medium|high|xhigh|max] [--claude-effort low|medium|high|xhigh|max] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
+      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model][=<seat name>] [--agent claude-code|gemini[:model][=<seat name>]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--active-turns <n>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--first-turn room|alone|relay] [--said-by any|all [--claims standing|literal]] [--seats guests|own] [--reasoning-effort none|minimal|low|medium|high|xhigh|max] [--claude-effort low|medium|high|xhigh|max] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
     );
   }
   const agents = parseAgents(parsed.repeated.get("agent") ?? []);
@@ -961,6 +966,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
           taskGate,
           turnPolicy,
           ...(loop === "self" ? { loop, ...(restMs === undefined ? {} : { restMs }) } : {}),
+          ...(apart(firstTurn) ? { firstTurn } : {}),
           ...(saidBy === "all" ? { saidBy } : {}),
           ...(claims ? { claims } : {}),
           ...(messageRouting ? { messageRouting } : {}),

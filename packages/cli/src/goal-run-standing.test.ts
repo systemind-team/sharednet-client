@@ -37,10 +37,10 @@ async function temporary() {
   return directory;
 }
 
-/** Two Codex seats against a fake Docker and service: the script says what each turn does, what each wait returns, and what the Room says. */
-async function run(input: Partial<GoalRunInput>, now: () => Date, script: { turn?: (name: string, n: number) => Promise<void>; wait: (name: string, n: number) => Promise<object | null>; lines: (after: number, parked: number) => Promise<unknown[]> }) {
+/** Two Codex seats (or `seats`) against a fake Docker and service: the script says what each turn does, what each wait returns, and what the Room says. */
+async function run(input: Partial<GoalRunInput>, now: () => Date, script: { seats?: number; turn?: (name: string, n: number) => Promise<void>; wait: (name: string, n: number) => Promise<object | null>; lines: (after: number, parked: number) => Promise<unknown[]> }) {
   const [out, workspace] = [await temporary(), await temporary()];
-  const seats = parseAgents(["codex:gpt-5.6-luna", "codex:gpt-5.6-luna"]);
+  const seats = parseAgents(Array.from({ length: script.seats ?? 2 }, () => "codex:gpt-5.6-luna"));
   const parked: Array<() => void> = [];
   const counts = new Map<string, number>();
   const next = (key: string) => { counts.set(key, (counts.get(key) ?? 0) + 1); return counts.get(key)!; };
@@ -82,7 +82,7 @@ async function run(input: Partial<GoalRunInput>, now: () => Date, script: { turn
     roomId: ROOM, inviteToken: "rit_invite", goal: "Find and fix the bugs.", goalSequence: 1, until: UNTIL, baseUrl: "http://127.0.0.1:3117", out, checkEveryMs: 60_000, quietChecks: true,
     codeProvenance: { clientCommit: "c".repeat(40), runnerCommit: "c".repeat(40), sourceWorktreeDirty: false, packageVersion: "0.1.17", packageManifestSha256: "1".repeat(64), entrySha256: "2".repeat(64), codeTreeSha256: "3".repeat(64) },
     ...input,
-  }, { docker, now, sleep: async () => undefined, stderr: (text) => logged.push(text) });
+  }, { docker, now, sleep: script.seats ? () => new Promise((resolve) => setImmediate(resolve)) : async () => undefined, stderr: (text) => logged.push(text) });
   const file = (name: string) => readFile(join(out, name), "utf8").catch(() => "(none)");
   const sorted = async (name: string) => (await file(name)).split("\n").filter(Boolean).sort().join("\n");
   const text = [
@@ -188,10 +188,90 @@ describe("goal run --said-by all: claims stand", () => {
     expect(turns).toHaveLength(2);
     expect(turns[0]).toContain("Your claim then stands until you begin a message with NOT followed by your claim");
     expect(turns[1]).toBe("New in the Room since your last turn (#2 to #4):\n#4 codex-2: @codex-1 does the parser fix cover nested ifs?\n\nCarry on with the goal.\n\nYour claim stands. 1 other line was said while you rested; `sharednet read` shows them.");
+    // The other one is told that the Room waits for its claim, and where to make it.
+    const other = calls.filter((call) => call.group === containerName(ROOM, "codex-2") && call.args.includes("codex")).map((call) => call.input!);
+    expect(other[1]).toContain("1 of 2 agents' claims stand and yours does not, so the Room waits for you.");
+    expect(other[1]).toContain("What you write at the end of a turn is not said there.");
+    expect(turns.join()).not.toContain("the Room waits for you");
     expect(mine.filter((call) => call.args.includes("wait")).some((call) => call.args.join(" ").includes("--on after"))).toBe(false);
     expect(JSON.parse(await file("episode.json"))).toMatchObject({ claims: "standing", held_wakes: { "codex-1": 1 } });
     const routing = (await file("routing.ndjson")).split("\n").filter(Boolean).map((entry) => JSON.parse(entry));
     expect(routing.filter((entry) => entry.claim_stands).map((entry) => [entry.wake_id, entry.model_wake])).toEqual([["wk_all", false], ["wk_named", true]]);
     expect(result.ended_by).toMatchObject({ trigger: "said /^DONE\\b/", detail: "all 2 agents: DONE: lexer" });
+  });
+});
+
+describe("goal run --first-turn relay", () => {
+  const relay = async (firstTurn: "alone" | "relay" = "relay") => {
+    const said: unknown[] = [];
+    const order: string[] = [];
+    let tick = Date.parse(AT);
+    const ran = await run({ messageRouting: "mentions-only", mentionGate: true, saidBy: "all", firstTurn }, () => new Date((tick += 1_000)), {
+      seats: 3,
+      turn: async (name, n) => {
+        order.push(`${name} ${n} begins`);
+        // What a seat does alone takes a while: nobody else may begin meanwhile.
+        if (n === 1) await new Promise((resolve) => setTimeout(resolve, 5));
+        else said.push(line(said.length + 2, name, "DONE"));
+        order.push(`${name} ${n} ends`);
+      },
+      wait: async () => null,
+      lines: async (after) => said.filter((item) => (item as { sequence: number }).sequence > after),
+    });
+    const told = (name: string) => ran.calls.filter((call) => call.group === containerName(ROOM, name) && call.args.includes("codex"));
+    return { ...ran, order, told };
+  };
+
+  it("gives the goal to one seat after another, each told how many came before, and opens the Room to all when the last has had its turn", async () => {
+    const { result, order, told, file } = await relay();
+    const firsts = order.filter((each) => / 1 /.test(each));
+    expect(firsts).toEqual(["codex-1 1 begins", "codex-1 1 ends", "codex-2 1 begins", "codex-2 1 ends", "codex-3 1 begins", "codex-3 1 ends"]);
+    // The Room opens to nobody before the last of them has had its turn.
+    expect(order.slice(0, 6)).toEqual(firsts);
+    expect(told("codex-1")[0]!.input).toContain("nobody does any part of it for you");
+    expect(told("codex-2")[0]!.input).toContain("Another has taken this goal before you");
+    expect(told("codex-3")[0]!.input).toContain("2 others have taken this goal before you");
+    expect(told("codex-3")[0]!.input).toContain("Find and fix the bugs.");
+    expect(told("codex-2")[1]!.input).toContain("You took the goal one after another");
+    expect(told("codex-2")[1]!.input).not.toContain("Find and fix the bugs.");
+    expect([told("codex-1")[0]!, told("codex-2")[0]!, told("codex-2")[1]!].map((call) => call.args.includes("SHAREDNET_FIRST_TURN=relay"))).toEqual([false, true, false]);
+    expect(JSON.parse(await file("episode.json"))).toMatchObject({ first_turn: "relay" });
+    expect(result.ended_by).toMatchObject({ detail: "all 3 agents: DONE" });
+  });
+
+  it("tells the seats of any other run nothing of a relay", async () => {
+    const { calls, order } = await relay("alone");
+    // All three have begun before any has ended, in whatever order their containers were ready.
+    expect(order.slice(0, 3).sort()).toEqual(["codex-1 1 begins", "codex-2 1 begins", "codex-3 1 begins"]);
+    expect(calls.some((call) => call.args.some((arg) => arg.startsWith("SHAREDNET_FIRST_TURN")))).toBe(false);
+  });
+});
+
+describe("a claim that is missing when everybody rests", () => {
+  it("wakes the seat it is missing from, which nothing that is said would wake", async () => {
+    const said: unknown[] = [];
+    let seen = 1;
+    const seenThrough = async (sequence: number) => { while (seen < sequence) await new Promise((resolve) => setTimeout(resolve, 1)); };
+    const say = async (sequence: number, name: string, content: string) => { said.push(line(sequence, name, content)); await seenThrough(sequence); };
+    let tick = Date.parse(AT);
+    const order: string[] = [];
+    const { result, calls, file } = await run({ messageRouting: "mentions-only", mentionGate: true, saidBy: "all", firstTurn: "alone" }, () => new Date((tick += 1_000)), {
+      seats: 2,
+      turn: async (name, n) => {
+        order.push(`${name} ${n}`);
+        if (name === "codex-1" && n === 2) await say(2, "codex-1", "DONE: written up");
+        // codex-2 ends its turn in the Room without a claim and without naming anybody.
+        if (name === "codex-2" && n === 3) await say(3, "codex-2", "DONE: nothing left");
+      },
+      wait: async (name) => {
+        if (name === "codex-2" && !order.includes("codex-2 3")) { await seenThrough(2); await new Promise((resolve) => setTimeout(resolve, 1)); return { wake_id: null, fired: ["after 30s"], from: 1, through: 2, events: [], messages: [] }; }
+        return null;
+      },
+      lines: async (after) => { seen = Math.max(seen, after); return said.filter((item) => (item as { sequence: number }).sequence > after).slice(0, 1); },
+    });
+    const told = (name: string) => calls.filter((call) => call.group === containerName(ROOM, name) && call.args.includes("codex")).map((call) => call.input!);
+    expect(told("codex-2")[2]).toBe("Nobody is working now, and the Room waits: 1 of 2 agents' claims stand, and yours is not among them. Carry on with what is left, naming whoever you need. If nothing is left: begin a message with DONE in the Room. What you write at the end of a turn is not said there.");
+    expect(JSON.parse(await file("episode.json"))).toMatchObject({ first_turn: "alone", said_by: "all" });
+    expect(result.ended_by).toMatchObject({ trigger: "said /^DONE\\b/", detail: "all 2 agents: DONE: nothing left" });
   });
 });

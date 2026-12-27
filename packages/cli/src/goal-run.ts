@@ -6,7 +6,8 @@ import { SBAR_HELP, renderRequests, requestsFor } from "./modules/protocol.ts";
 import { RUNNER_VIEW_DIR, RUNNER_VIEW_EVERY_MS, RUNNER_VIEW_HELP, RoomLog, RunnerView, WORKSPACE_ALIASES } from "./modules/runner-view.ts";
 import { BOARD_VIEW_EVERY_MS, BOARD_VIEW_HELP, BoardView } from "./modules/board-view.ts";
 import { ACTIVITY_HELP, TASK_BOARD_HELP, TASK_JUDGE_HELP, renderActivity } from "./modules/state.ts";
-import { ClaimBoard, QUIET_MS, restingNote, standingRule, type Claims } from "./modules/standing.ts";
+import { apart, firstTurnNote, Relay, type FirstTurn } from "./modules/first-turn.ts";
+import { ClaimBoard, missingNote, QUIET_MS, restingNote, STALL_LOOK_S, stalledNote, standingRule, type Claims } from "./modules/standing.ts";
 import { seatLabel } from "./modules/team.ts";
 import { reachable, topologyHelp } from "./modules/topology.ts";
 import { TASK_HELP, MENTION_HELP, TASK_PROFILE, TASK_HOOK, TASK_HOOK_SETTINGS } from "./task-guard.ts";
@@ -646,20 +647,21 @@ const COOPERATIVE_TURNS = [
 const COOPERATIVE_REMINDER = "Continue under the cooperative-turn policy: complete one bounded work unit, publish actionable results with sharednet say, then finish your response and end your turn. If blocked, request what you need and yield; do not poll or wait. A handoff is not DONE.";
 
 /** What one Agent is told first: who it is, the goal, how the Room ends, and how to speak. */
-export function openingPrompt(input: { seat: AgentSpec; seats: Array<AgentSpec & { member_id?: string | null }>; roomType?: "board" | "compiled"; roomId: string; goal: string; goalSequence: number; until: string[]; saidBy?: "any" | "all"; claims?: Claims; mentionGate?: boolean; taskGate?: boolean; messageRouting?: MessageRouting; turnPolicy?: TurnPolicy; modules?: HarnessModules; loop?: SeatLoop; restMs?: number }): string {
+export function openingPrompt(input: { seat: AgentSpec; seats: Array<AgentSpec & { member_id?: string | null }>; roomType?: "board" | "compiled"; roomId: string; goal: string; goalSequence: number; until: string[]; saidBy?: "any" | "all"; claims?: Claims; mentionGate?: boolean; taskGate?: boolean; messageRouting?: MessageRouting; turnPolicy?: TurnPolicy; modules?: HarnessModules; loop?: SeatLoop; restMs?: number; firstTurn?: FirstTurn }): string {
   const others = input.seats.filter((seat) => seat.name !== input.seat.name).map((seat) => input.roomType === "compiled" ? `${seat.name} (${seat.member_id ?? "not seated"})` : seatLabel(seat, input.modules?.roster));
   const single = input.seats.length === 1;
   // A pattern is put in words: shown as written, it gets posted as written (docs/decisions/2026-11-29-goal-run-is-a-reliable-pipe.md, D5).
   const claim = claimsInWords(input.until);
   return [
+    ...(input.firstTurn === "alone" ? ["The Room is open to you now. The others began as you did, each alone with the whole goal, and come with what they have.", ""] : []),
+    ...(input.firstTurn === "relay" ? ["The Room is open to you now. You took the goal one after another, each with what those before had found, and the last of you has just ended that turn.", ""] : []),
     single
       ? `You are ${input.seat.name}, the only agent working on one goal in SharedNet Room ${input.roomId}.`
       : `You are ${seatLabel(input.seat, input.modules?.roster)}, one of ${input.seats.length} agents working on one goal in SharedNet Room ${input.roomId}. The others: ${others.join(", ")}.`,
     "",
-    `The goal (message #${input.goalSequence}):`,
-    "<goal>",
-    input.goal.trim(),
-    "</goal>",
+    ...(apart(input.firstTurn)
+      ? [`The goal is the one you began with (message #${input.goalSequence}).`]
+      : [`The goal (message #${input.goalSequence}):`, "<goal>", input.goal.trim(), "</goal>"]),
     "",
     `The Room ends when the first of these happens: ${claim.shown.join("; ")}.`,
     ...(claim.imperative !== null
@@ -682,11 +684,20 @@ export function openingPrompt(input: { seat: AgentSpec; seats: Array<AgentSpec &
 }
 
 /**
+ * A seat's first turn under `--first-turn alone` or `relay`: the goal, and nothing of the Room. An agent that knows
+ * of others at work on the same thing stops sooner than one that is alone with it, and N of them
+ * then find what one would have. The whole opening, without the goal, follows when this turn has ended.
+ */
+export function alonePrompt(input: { goal: string; name: string; before?: number }): string {
+  return ["The goal:", "<goal>", input.goal.trim(), "</goal>", "", firstTurnNote(CONTAINER_WORKSPACE, input.name, input.before)].join("\n");
+}
+
+/**
  * How a Room works, as the end of every opening states it: who a message wakes, how to take
  * turns, the gates and the modules. A seat taken up again from an earlier run is told these only
  * when they are not that run's (`--resume-from`).
  */
-export function roomRules(input: { seat: AgentSpec; seats: readonly AgentSpec[]; mentionGate?: boolean; taskGate?: boolean; messageRouting?: MessageRouting; turnPolicy?: TurnPolicy; modules?: HarnessModules; loop?: SeatLoop; restMs?: number }): string[] {
+export function roomRules(input: { seat: AgentSpec; seats: readonly AgentSpec[]; mentionGate?: boolean; taskGate?: boolean; messageRouting?: MessageRouting; turnPolicy?: TurnPolicy; modules?: HarnessModules; loop?: SeatLoop; restMs?: number; firstTurn?: FirstTurn }): string[] {
   const modules = input.modules ?? DEFAULT_MODULES;
   const single = input.seats.length === 1;
   const self = input.loop === "self";
@@ -711,6 +722,8 @@ export function roomRules(input: { seat: AgentSpec; seats: readonly AgentSpec[];
         : "Work through the goal and end your turn when there is nothing more to do now."
       : input.turnPolicy === "cooperative-v1"
         ? COOPERATIVE_TURNS
+        : apart(input.firstTurn)
+          ? `Everybody here has the whole goal; how you work together is up to you. ${self ? "End each turn at a checkpoint: something built, measured or written down." : "End your turn when there is nothing more to do now."}`
         : self
           ? "Agree in the Room who does what and do your part. End each turn at a checkpoint: something built, measured or written down."
           : "Agree in the Room who does what, do your part, and end your turn when there is nothing more to do now.",
@@ -1067,6 +1080,8 @@ export interface GoalRunInput {
    * without waiting to be spoken to. Left out (`wake`), only what is said starts a turn, as before.
    */
   loop?: SeatLoop;
+  /** Where a seat's first turn happens: in the Room with the others (left out), alone with the goal, or one after another (modules/first-turn.ts). */
+  firstTurn?: FirstTurn;
   restMs?: number;
   /**
    * Whose claim ends the Goal. `any` (left out): the first seat to say a `said` trigger, as before.
@@ -1324,6 +1339,8 @@ export async function runGoal(
     return seat.tokens - before;
   };
   const spend = () => records.reduce((sum, record) => sum + record.tokens, 0);
+  /** The seats in a first turn of their own that others had theirs before. */
+  const comesAfter = new Set<string>();
   const exec = (seat: SeatRecord | null, command: readonly string[], options: { input?: string; env?: Record<string, string>; onLine?: (line: string) => void; through?: number } = {}) => {
     const home = seat ? `${CONTAINER_HOMES}/${seat.name}` : null;
     const controls = seat?.member_id && home ? controlPaths({ HOME: home }, { base_url: seatBase, room_id: input.roomId, member_id: seat.member_id }) : null;
@@ -1340,6 +1357,8 @@ export async function runGoal(
       // `sharednet join rom_…` in a turn, starts no wake service of its own.
       ...(seat ? ["-e", "SHAREDNET_WAKE=off"] : []),
       ...(seat && input.mentionGate ? ["-e", "SHAREDNET_MENTION_GATE=1"] : []),
+      // For a tool of the goal's own: this seat is in a first turn apart, after others, and is to see what they found.
+      ...(seat && comesAfter.has(seat.name) ? ["-e", "SHAREDNET_FIRST_TURN=relay"] : []),
       ...(seat && options.through !== undefined ? ["-e", `SHAREDNET_TURN_THROUGH=${options.through}`] : []),
       ...(seat ? seatEnvironment(modules) : []),
       ...(controls && input.taskGate ? ["-e", "SHAREDNET_TASK_GATE=1", "-e", `SHAREDNET_TASK_FILE=${controls.tasks}`, "-e", `SHAREDNET_TASK_AUDIT=${join(controls.root, "shell-blocks.tsv")}`, "-e", "SHAREDNET_TASK_PROFILE=/etc/profile.d/sharednet-task.sh"] : []),
@@ -1632,6 +1651,9 @@ export async function runGoal(
 
     // --claims standing: whose claim stands (kept by the watcher), when the last turn ended, and wakes not taken per seat.
     const board = claims === "standing" ? new ClaimBoard(records) : null;
+    const { imperative } = claimsInWords(input.until);
+    /** Nobody has worked for a while. */
+    const quiet = () => busy.size === 0 && dependencies.now().getTime() - idleSince >= QUIET_MS;
     let idleSince = 0;
     const heldWakes: Record<string, number> = {};
 
@@ -1670,8 +1692,15 @@ export async function runGoal(
       downSince.delete(seat.name);
       seat.health.down_s += Math.max(0, Math.round((dependencies.now().getTime() - since) / 1_000));
     };
+    const relay = input.firstTurn === "relay" && !resume ? new Relay(records.map((seat) => seat.name)) : null;
     const seatLoop = async (seat: SeatRecord) => {
-      let prompt = openingPrompt({ seat, seats: records, roomType: input.roomType, roomId: input.roomId, goal: input.goal, goalSequence: input.goalSequence, until: input.until, mentionGate: input.mentionGate, taskGate: input.taskGate, messageRouting, turnPolicy, modules, ...selfLoop, ...(saidBy === "all" ? { saidBy } : {}), ...(board ? { claims } : {}) });
+      const alone = apart(input.firstTurn) && records.length > 1 && !resume;
+      // How many had the goal before this seat: those before it in a relay.
+      const before = relay?.before(seat.name) ?? 0;
+      let prompt = openingPrompt({ seat, seats: records, roomType: input.roomType, roomId: input.roomId, goal: input.goal, goalSequence: input.goalSequence, until: input.until, mentionGate: input.mentionGate, taskGate: input.taskGate, messageRouting, turnPolicy, modules, ...selfLoop, ...(saidBy === "all" ? { saidBy } : {}), ...(board ? { claims } : {}), ...(alone ? { firstTurn: input.firstTurn } : {}) });
+      // `--first-turn alone`: the Room's opening waits until the seat has taken the goal by itself.
+      let entering: string | null = null;
+      if (alone) [entering, prompt] = [prompt, alonePrompt({ goal: input.goal, name: seat.name, before })];
       // A seat taken up again resumes its own session with the new goal and what has changed; a seat
       // that starts fresh in such a run gets the whole opening, and is told the swarm has worked before.
       let taken = resume?.seats.get(seat.name) ?? null;
@@ -1722,6 +1751,8 @@ export async function runGoal(
         failedInARow = 0;
         upAgain(seat);
       };
+      await relay?.turn(seat.name);
+      if (alone && before > 0) comesAfter.add(seat.name);
       while (!ended) {
         await slots.take();
         if (ended) {
@@ -1764,10 +1795,21 @@ export async function runGoal(
         }
         if (failed) {
           await restAfterFailure("turn");
+          // A seat that cannot work does not keep the others from theirs.
+          if (failedInARow >= FAILED_TURNS_NOTED) relay?.pass(seat.name);
           continue;
         }
         unopened = false;
         worksAgain();
+        if (entering !== null) {
+          comesAfter.delete(seat.name);
+          relay?.pass(seat.name);
+          // The Room opens to all of them at once: what is done together would only be in the way of who still looks.
+          await relay?.over();
+          if (ended) break;
+          [prompt, entering] = [entering, null];
+          continue;
+        }
         // A seat in its own loop rests once after a turn, however many waits that takes: what is said
         // and not handed to it must not start the rest again, or a busy Room would keep it resting.
         const restUntil = loop === "self" ? dependencies.now().getTime() + restMs : null;
@@ -1778,10 +1820,13 @@ export async function runGoal(
         let heldSaid = 0;
         // Said since the last turn, within the seat's reach (`--topology`) and not handed to it: the board counts them by item.
         const passed: WakeShape["messages"] = [];
+        let stalled = false;
         const unreached = (raw: WakeShape, handed: WakeShape) => reachable(raw, seat, records, modules.topology).messages.filter((message) => !handed.messages.includes(message) && !isTaskMessage(message.content));
         while (!ended) {
           const rest = restUntil === null || rests(seat.name) ? [] : ["--on", `after ${Math.max(1, Math.ceil((restUntil - dependencies.now().getTime()) / 1000))}s`];
-          const waited = await exec(seat, ["sharednet", "wait", "--on", "message", "--on", "closed", ...rest, "--settle", "2s", "--ack", "manual", "--json"]);
+          // Without a rest of its own, a seat whose claim is missing would sleep for ever once nobody is left to name it: the runner looks after it.
+          const looks = board !== null && imperative !== null && restUntil === null && !rests(seat.name) ? ["--on", `after ${STALL_LOOK_S}s`] : [];
+          const waited = await exec(seat, ["sharednet", "wait", "--on", "message", "--on", "closed", ...rest, ...looks, "--settle", "2s", "--ack", "manual", "--json"]);
           if (ended) return;
           // A wait that fails (the service out of reach, an answer cut short) is tried again like a turn that fails.
           let raw: WakeShape | null = null;
@@ -1791,6 +1836,15 @@ export async function runGoal(
             continue;
           }
           if (raw.fired.includes("closed")) return;
+          if (looks.length > 0 && raw.messages.length === 0 && raw.fired.some((label) => label.startsWith("after "))) {
+            if (!board!.stands(seat.name) && quiet()) {
+              wake = raw;
+              stalled = true;
+              break;
+            }
+            if (raw.wake_id) await exec(seat, ["sharednet", "ack", raw.wake_id, "--json"]);
+            continue;
+          }
           wake = reachable(routeWake(raw, seat, records, messageRouting, boardView ? (message) => boardView.concerns(seat.name, message) : undefined), seat, records, modules.topology);
           if (boardActsAreState) wake = withoutTaskActs(wake);
           if (rests(seat.name)) {
@@ -1820,16 +1874,20 @@ export async function runGoal(
         }
         if (ended || !wake) return;
         const resting = heldFrom !== null && (board?.stands(seat.name) ?? false) ? [restingNote(heldSaid)] : [];
+        const missing = board && imperative !== null && !stalled && !board.stands(seat.name) && board.count * 2 >= board.of ? [missingNote(imperative, board.count, board.of)] : [];
         const context = await wakeContext(seat, wake, passed);
         // The board view's wake starts with the board; the posts handed to the seat follow it.
-        const told = [loop === "self" && wake.messages.length === 0 ? restPrompt(wake, unrouted) : wakePrompt(wake, turnPolicy), ...resting];
+        const told = [stalled ? stalledNote(imperative!, board!.count, board!.of) : loop === "self" && wake.messages.length === 0 ? restPrompt(wake, unrouted) : wakePrompt(wake, turnPolicy), ...resting, ...missing];
         prompt = (boardView ? [...context, ...told] : [...told, ...context]).join("\n\n");
       }
     };
     const seats = records.map((seat) =>
       seatLoop(seat).catch((error: unknown) => {
         log(`goal: ${seat.name} stopped (${error instanceof Error ? error.message : "error"})\n`);
-      }).finally(() => upAgain(seat)),
+      }).finally(() => {
+        relay?.pass(seat.name);
+        upAgain(seat);
+      }),
     );
     const probing = probeLoop().catch((error: unknown) => {
       log(`goal: the probe stopped (${error instanceof Error ? error.message : "error"})\n`);
@@ -1959,6 +2017,7 @@ export async function runGoal(
           // Only a run whose seats loop on their own says so: an ordinary run's record is what it was.
           ...(loop === "self" ? { loop, rest_s: Math.round(restMs / 1000) } : {}),
           ...(saidBy === "all" ? { said_by: saidBy } : {}),
+          ...(apart(input.firstTurn) ? { first_turn: input.firstTurn } : {}),
           ...(board ? { claims, held_wakes: heldWakes } : {}),
           mention_gate: input.mentionGate ?? false,
           task_gate: input.taskGate ?? false,
