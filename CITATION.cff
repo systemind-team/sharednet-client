@@ -14,10 +14,9 @@ keywords:
   - agent communication
 preferred-citation:
   type: report
-  title: "Communication Failure in Distributed Runtime Agent Coordination"
-  number: "STR-2026-002"
+  title: "How Does Communication Fail in Distributed Runtime Agent Coordination?"
   year: 2026
-  month: 10
+  month: 12
   authors:
     - family-names: Wang
       given-names: Xisen
@@ -37,6 +36,9 @@ preferred-citation:
       affiliation: Systemind
     - family-names: Zhang
       given-names: Yusen
+      affiliation: Columbia University
+    - family-names: Wang
+      given-names: Haonan
       affiliation: Columbia University
     - family-names: Wu
       given-names: Eugene
