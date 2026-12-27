@@ -12,7 +12,7 @@ import { login } from "./login.ts";
 import { goalExport, goalWatch, parseUntilList, readGoalFile, startGoal, withRequestLimit } from "./goal.ts";
 import { apart, isFirstTurn } from "./modules/first-turn.ts";
 import { readResumeSource } from "./goal-resume.ts";
-import { CLAUDE_EFFORTS, REASONING_EFFORTS, cliPackage, codexApi, discoverCodeProvenance, dockerRunner, isolationNames, parseAgents, parseDisallowedTools, prepareRun, runContainers, runGoal, type CodeProvenance, type DockerRunner, type ClaudeEffort, type MessageRouting, type ReasoningEffort } from "./goal-run.ts";
+import { AGENT_USER, CLAUDE_EFFORTS, REASONING_EFFORTS, cliPackage, codexApi, copyVolumes, discoverCodeProvenance, dockerRunner, isolationNames, parseAgents, parseDisallowedTools, prepareRun, runContainers, runFiles, runGoal, seatsFolder, seatsThere, type CodeProvenance, type DockerRunner, type ClaudeEffort, type MessageRouting, type ReasoningEffort } from "./goal-run.ts";
 import { assertServeDemoGoalUnaddressed, parseServeDemoAgents, runServeGoalDemo, type ServeKickoff } from "./goal-serve-demo.ts";
 import { assertGoalRunHarnessAgentCount, getHarnessModeSpec, resolveGoalRunHarnessMode, resolveRuntimeHarnessMode, type RuntimeHarnessResolution } from "./harness-modes.ts";
 import { parseDuration } from "./triggers.ts";
@@ -20,6 +20,8 @@ import { isDefaultModules, type HarnessModules } from "./modules/index.ts";
 import { parseProbe } from "./modules/information.ts";
 import { parseMessageSchema } from "./modules/protocol.ts";
 import { parseActivityView, parseTaskBoard, parseTaskJudge } from "./modules/state.ts";
+import { parseWorkspaces } from "./modules/workspaces.ts";
+import { agentsReach, shellIn, workspaceFits } from "./modules/workspace-fits.ts";
 import { parseRoster } from "./modules/team.ts";
 import { parseClaims } from "./modules/standing.ts";
 import { parseTopology } from "./modules/topology.ts";
@@ -170,6 +172,10 @@ const optionValueNames = new Set([
   "message-schema",
   "probe",
   "probe-every",
+  "workspaces",
+  "merge-check",
+  "hand-in-check",
+  "merge-on",
   "disallow-tools",
   "resume-from",
   "earlier-rooms",
@@ -714,7 +720,7 @@ export async function sayNextGoal(client: ApiClient, apiKey: string, runnerToken
 }
 
 async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments, dependencies: ResolvedDependencies): Promise<unknown> {
-  assertOnlyOptions(parsed, ["agent", "until", "workspace", "out", "name", "image", "agent-user", "isolate", "model-api", "check-every", "quiet-checks", "web-search", "turn-limit", "active-turns", "turn-policy", "loop", "rest", "said-by", "first-turn", "claims", "seats", "type", "mention-gate", "task-gate", "message-routing", "harness-mode", "reasoning-effort", "claude-effort", "context-window", "compact-at", "task-judge", "task-board", "roster", "activity-view", "topology", "message-schema", "probe", "probe-every", "disallow-tools", "resume-from", "earlier-rooms", "room"]);
+  assertOnlyOptions(parsed, ["agent", "until", "workspace", "out", "name", "image", "agent-user", "isolate", "model-api", "check-every", "quiet-checks", "web-search", "turn-limit", "active-turns", "turn-policy", "loop", "rest", "said-by", "first-turn", "claims", "seats", "type", "mention-gate", "task-gate", "message-routing", "harness-mode", "reasoning-effort", "claude-effort", "context-window", "compact-at", "task-judge", "task-board", "roster", "activity-view", "topology", "message-schema", "probe", "probe-every", "workspaces", "merge-check", "hand-in-check", "merge-on", "disallow-tools", "resume-from", "earlier-rooms", "room"]);
   const requestedType = roomType(parsed);
   const namedMode = option(parsed, "harness-mode");
   const turnPolicy = option(parsed, "turn-policy") ?? "legacy";
@@ -771,6 +777,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
     topology: parseTopology(option(parsed, "topology")),
     messageSchema: parseMessageSchema(option(parsed, "message-schema")),
     probe: parseProbe(option(parsed, "probe"), parsed.options.has("probe-every") ? parseDuration(option(parsed, "probe-every"), "--probe-every") : undefined),
+    workspaces: parseWorkspaces(option(parsed, "workspaces"), option(parsed, "merge-check"), option(parsed, "hand-in-check"), option(parsed, "merge-on")),
   };
   if (!isDefaultModules(modules) && namedMode !== undefined) {
     throw localError("invalid_arguments", "--harness-mode fixes a frozen treatment; the module options are not part of one yet.");
@@ -784,7 +791,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   if (parsed.positionals.length !== 1) {
     throw localError(
       "invalid_arguments",
-      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model][=<seat name>] [--agent claude-code|gemini[:model][=<seat name>]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--active-turns <n>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--first-turn room|alone|relay] [--said-by any|all [--claims standing|literal]] [--seats guests|own] [--reasoning-effort none|minimal|low|medium|high|xhigh|max] [--claude-effort low|medium|high|xhigh|max] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
+      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model][=<seat name>] [--agent claude-code|gemini[:model][=<seat name>]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--active-turns <n>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--first-turn room|alone|relay] [--said-by any|all [--claims standing|literal]] [--seats guests|own] [--reasoning-effort none|minimal|low|medium|high|xhigh|max] [--claude-effort low|medium|high|xhigh|max] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--workspaces shared|own [--merge-check <command>] [--hand-in-check <command>] [--merge-on turn|commit]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
     );
   }
   const agents = parseAgents(parsed.repeated.get("agent") ?? []);
@@ -894,14 +901,29 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   const checkEveryMs = parsed.options.has("check-every") ? parseDuration(option(parsed, "check-every"), "--check-every") : 60_000;
   const baseUrl = resolveBaseUrl(dependencies.env.SHAREDNET_BASE_URL);
   const apiKey = await resolveApiKey(dependencies.env, getStoragePaths(dependencies.env), baseUrl);
-  const docker = dependencies.docker ?? dockerRunner(dependencies.env);
-  const plan = await prepareRun(
+  // With copies of their own, the first Ctrl-C ends the run in order, and what runs in Docker is not to be cut off by it.
+  const layout = modules.workspaces?.kind ?? "shared";
+  const docker = dependencies.docker ?? dockerRunner(dependencies.env, layout !== "shared");
+  let gitIgnore: string | null = null;
+  // The run's own, wherever in the workspace they lie: with copies of their own, no part of the team's work.
+  const files = [resolvePathFrom(dependencies.cwd, parsed.positionals[0]!), ...(earlierRooms === undefined ? [] : [join(workspace, earlierRooms)])];
+  if (layout !== "shared") {
+    // Said before an image is built or a Room is opened.
+    const there = await seatsThere(workspace, docker);
+    if (there) throw localError("workspace_failed", there);
+    const kept = await runFiles(workspace, requestedOut === undefined ? join(outputRoot, "rom_next00") : outputRoot, files);
+    const fits = await workspaceFits(workspace, shellIn(workspace, dependencies.env), kept.all);
+    gitIgnore = fits.ignore;
+    for (const note of fits.notes) dependencies.stderr(`goal: ${note}\n`);
+  }
+  const prepared = await prepareRun(
     {
       agents,
       image: option(parsed, "image") ?? null,
       agentUser: option(parsed, "agent-user") ?? null,
       isolate,
       modelApi: modelApi ?? null,
+      ownCopies: layout !== "shared",
       workspace,
       env: dependencies.env,
       home: dependencies.env.HOME ?? homedir(),
@@ -910,6 +932,9 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
     docker,
     dependencies.stderr,
   );
+  const plan = gitIgnore === null ? prepared : { ...prepared, gitIgnore };
+  const reach = layout === "shared" ? null : await agentsReach(workspace, { image: plan.image, user: plan.agentUser ?? AGENT_USER }, docker, shellIn(workspace, dependencies.env));
+  for (const note of reach?.notes ?? []) dependencies.stderr(`goal: ${note}\n`);
   const limited: ResolvedDependencies = { ...dependencies, fetch: withRequestLimit(dependencies.fetch) };
   return withRunnerSession(globals, limited, apiKey, async (client, session) => {
     let roomId: string;
@@ -938,13 +963,34 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
     const out = requestedOut === undefined ? join(outputRoot, sameRoom === undefined ? roomId : `${roomId}-goal-${(started.message as { sequence?: number } | undefined)?.sequence ?? 1}`) : outputRoot;
     dependencies.stderr(`goal: ${roomId} is open; the record goes to ${out}\n`);
     // Ctrl-C ends the run without leaving Agents at work in containers nobody watches.
-    const interrupt = () => {
-      spawnSync("docker", ["rm", "--force", ...runContainers(roomId, plan.agents), ...(plan.isolation ? [isolationNames(roomId).gateway] : [])]);
+    const stopping = new AbortController();
+    let stoppedBy: "SIGINT" | "SIGTERM" | "SIGHUP" = "SIGINT";
+    const exitCode = () => ({ SIGINT: 130, SIGTERM: 143, SIGHUP: 129 })[stoppedBy];
+    const interrupt = (signal: "SIGINT" | "SIGTERM" | "SIGHUP") => {
+      if (layout !== "shared" && !stopping.signal.aborted) {
+        stoppedBy = signal;
+        dependencies.stderr("goal: stopping; what each agent has done is kept first. Ctrl-C again stops at once\n");
+        return stopping.abort(localError("goal_interrupted", "The run was stopped."));
+      }
+      // A terminal that closes may say so twice.
+      if (signal === "SIGHUP") return;
+      spawnSync("docker", ["rm", "--force", ...runContainers(roomId, plan.agents, layout), ...(plan.isolation ? [isolationNames(roomId).gateway] : [])]);
       if (plan.isolation) spawnSync("docker", ["network", "rm", isolationNames(roomId).network]);
+      if (layout !== "shared") {
+        spawnSync("docker", ["volume", "rm", "--force", ...copyVolumes(roomId, plan.agents, layout)]);
+        dependencies.stderr(`goal: what each agent changed is in ${seatsFolder(workspace)}/<agent>/upper, and what the team had merged is in the workspace. If it was being written at this moment, git status shows there what had come in; a file that you had changed too is as you had it in one of \`git for-each-ref refs/sharednet/changed\`\n`);
+      }
       dependencies.stderr(`goal: stopped; the Agents' containers are gone and ${roomId} is still open\n`);
-      process.exit(130);
+      process.exit(exitCode());
     };
-    if (!dependencies.docker) process.once("SIGINT", interrupt);
+    // With copies of their own, a terminal that closes or a kill ends the run as Ctrl-C does: else its containers would go on with nobody watching.
+    const signals = layout === "shared" ? ["SIGINT"] as const : ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+    const unheard = () => undefined;
+    if (!dependencies.docker) {
+      for (const signal of signals) process.on(signal, interrupt);
+      // What is written to a terminal that has closed fails, and must not end the run halfway.
+      if (layout !== "shared") for (const stream of [process.stdout, process.stderr]) stream.on("error", unheard);
+    }
     try {
       return await runGoal(
         client,
@@ -974,6 +1020,8 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
           ...(codeProvenance ? { codeProvenance } : {}),
           ...(isDefaultModules(modules) ? {} : { modules }),
           ...(resume ? { resume } : {}),
+          ...(layout === "shared" ? {} : { files }),
+          ...(reach?.unreadable.length ? { unreadable: reach.unreadable } : {}),
           webSearch,
           ...(disallowedTools.length > 0 ? { disallowedTools } : {}),
           ...(turnLimitMs === undefined ? {} : { turnLimitMs }),
@@ -985,10 +1033,15 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
             ...(compactAt === undefined ? {} : { compactAt }),
           },
         },
-        { docker, now: dependencies.now, ...(dependencies.sleep ? { sleep: dependencies.sleep } : {}), stderr: dependencies.stderr },
+        { docker, now: dependencies.now, ...(dependencies.sleep ? { sleep: dependencies.sleep } : {}), stderr: dependencies.stderr, signal: stopping.signal },
       );
+    } catch (error) {
+      if (!stopping.signal.aborted) throw error;
+      dependencies.stderr(`goal: stopped; the Agents' containers are gone and ${roomId} is still open\n`);
+      return process.exit(exitCode());
     } finally {
-      process.off("SIGINT", interrupt);
+      for (const signal of signals) process.off(signal, interrupt);
+      for (const stream of [process.stdout, process.stderr]) stream.off("error", unheard);
     }
   });
 }

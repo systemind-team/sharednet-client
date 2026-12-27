@@ -165,6 +165,11 @@ export interface GoalWatchDependencies {
   snapshot?: ((label: string) => Promise<string | null>) | null;
   /** Tokens the Agents have used so far, when this runner started them (`goal run`); a budget is judged on it. */
   spend?: () => number;
+  /**
+   * With a workspace per seat (`goal run --workspaces own`): asked when a line would end the goal. The answer says, each time it is
+   * called, whose work of all that was under way at that moment is not in the workspace yet: the line counts once nobody's is.
+   */
+  workOut?: () => () => readonly string[];
 }
 
 export interface GoalWatchOptions {
@@ -204,6 +209,8 @@ const OUTAGE_CAP_MS = 30_000;
 const CLOSE_ATTEMPTS = 6;
 /** How often a budget is looked at while nothing is said. */
 const BUDGET_LOOK_MS = 5_000;
+/** How often it is asked whether the work is in that a line waits for (`workOut`). */
+const WORK_LOOK_MS = 1_000;
 
 /**
  * A fetch that gives up on any one request after `limitMs`. A runner sits for hours, and a
@@ -371,6 +378,21 @@ export async function goalWatch(
   // Under --claims standing: the last claim made, and the board version last checked (each set of claims once).
   let lastClaim: MessageShape | null = null;
   let checkedVersion = -1;
+  // What would end the goal, said while work was under way that is not in the workspace yet: under `trigger`, or as a claim (null).
+  let held: Array<{ item: MessageShape; trigger: string | null; out: () => readonly string[] }> = [];
+  // The same for a set of claims that all stand, by the board's version.
+  let standingFor: { version: number; out: () => readonly string[] } = { version: -1, out: () => [] };
+  const speakerOf = (item: MessageShape) => item.sender_instance_id ?? item.sender?.member_id ?? "";
+  const counts = (what: string, names: readonly string[]) => log(`goal: ${what} once ${names.length === 1 ? `${names[0]}'s work` : `the work of ${names.slice(0, -1).join(", ")} and ${names.at(-1)}`} is in the workspace\n`);
+  /** Whether the line has to wait. Said again by the same one it waits for no more than before. */
+  const hold = (item: MessageShape, trigger: string | null): boolean => {
+    const out = dependencies.workOut?.(), names = out?.() ?? [];
+    if (!out || !names.length) return false;
+    if (held.some((one) => one.trigger === trigger && speakerOf(one.item) === speakerOf(item))) return true;
+    held.push({ item, trigger, out });
+    counts(`#${item.sequence} counts`, names);
+    return true;
+  };
 
   const takeSnapshot = async (label: string) => {
     if (!snapshot) return;
@@ -469,6 +491,7 @@ export async function goalWatch(
     }
     // Every claim stands: look again soon whether the turns have stopped.
     if (standingClaims?.board.allStand()) waitMs = Math.min(waitMs, 5_000);
+    if (held.length > 0) waitMs = Math.min(waitMs, WORK_LOOK_MS);
     for (const check of checks) {
       const ranAt = checkState.get(check.label)!.ranAt;
       waitMs = Math.min(waitMs, ranAt === null ? 0 : ranAt + options.checkEveryMs - now);
@@ -497,17 +520,19 @@ export async function goalWatch(
       messages += 1;
       await appendFile(roomLog, `${JSON.stringify(item)}\n`);
       if (item.sequence <= triggerStart) continue;
-      const sender = item.sender_instance_id ?? item.sender?.member_id ?? "";
+      const sender = speakerOf(item);
       if (runnerSeats.has(sender)) continue;
       lastMessageAt = dependencies.now().getTime();
       if (end) continue;
-      if (triggers.some((trigger) => trigger.kind === "message")) end = { trigger: "message", detail: item.content.slice(0, 500) };
-      else if (
-        goalSpeaker !== null &&
-        triggers.some((trigger) => trigger.kind === "mention") &&
-        mentions(item.content, { memberId: goalSpeaker.member_id ?? "", name: goalSpeaker.name ?? null })
-      ) {
-        end = { trigger: "mention", detail: item.content.slice(0, 500) };
+      const ends = triggers.some((trigger) => trigger.kind === "message")
+        ? "message"
+        : goalSpeaker !== null &&
+            triggers.some((trigger) => trigger.kind === "mention") &&
+            mentions(item.content, { memberId: goalSpeaker.member_id ?? "", name: goalSpeaker.name ?? null })
+          ? "mention"
+          : null;
+      if (ends !== null) {
+        if (!hold(item, ends)) end = { trigger: ends, detail: item.content.slice(0, 500) };
       } else if (voters && standingClaims) {
         if (!voters.has(sender)) continue;
         const change = standingClaims.board.see(item, (text) => said.some((trigger) => saidIn(text, trigger)));
@@ -521,14 +546,31 @@ export async function goalWatch(
         else if (!standing.delete(sender)) continue;
         await appendFile(claimLog, `${JSON.stringify({ at: new Date(lastMessageAt).toISOString(), sequence: item.sequence, seat: sender, claim: claims, standing: standing.size, of: voters.size })}\n`);
         claim = claims && standing.size === voters.size ? item : null;
-      } else if (said.some((trigger) => saidIn(item.content, trigger)) && claim === null) {
-        claim = item;
+        if (claim === null) held = held.filter((one) => one.trigger !== null);
+      } else if (said.some((trigger) => saidIn(item.content, trigger))) {
+        if (claim === null) claim = item;
+        else hold(item, null);
       }
     }
     if (items.length > 0) await takeSnapshot(`seq ${cursor}`);
     if (standingClaims?.board.allStand() && standingClaims.quiet() && standingClaims.board.version !== checkedVersion) {
-      checkedVersion = standingClaims.board.version;
-      claim = lastClaim;
+      const { version } = standingClaims.board;
+      if (standingFor.version !== version) {
+        standingFor = { version, out: dependencies.workOut?.() ?? (() => []) };
+        const names = standingFor.out();
+        if (names.length) counts("every claim stands, and they count", names);
+      }
+      if (!standingFor.out().length) {
+        checkedVersion = version;
+        claim = lastClaim;
+      }
+    } else if (!end && claim && hold(claim, null)) claim = null;
+    // The first of what was held back that waits for nobody any more.
+    const ready: (typeof held)[number] | undefined = end || claim ? undefined : held.find((one) => !one.out().length);
+    if (ready) {
+      held = held.filter((one) => one !== ready);
+      if (ready.trigger !== null) end = { trigger: ready.trigger, detail: ready.item.content.slice(0, 500) };
+      else claim = ready.item;
     }
 
     // A claim of being done: the check decides when there is one, and a failing check is said back.
