@@ -39,7 +39,7 @@ It offers a swarm on SharedNet's machines (an account gets two free), and starts
   </picture>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/sharednet-team-vs-alone-dark.svg">
-    <img src="docs/assets/sharednet-team-vs-alone-light.svg" width="400" alt="A team beats the same agents working alone. Hidden tests of Pandoc, a ProgramBench task, passed in 30 minutes with Gemini 4 Neon. One agent: 21.8% on average over 47 runs. Best of four, each alone: 23.4% over 12 groups. Four agents as a team: 28.2% over 12 runs.">
+    <img src="docs/assets/sharednet-team-vs-alone-light.svg" width="400" alt="A team beats the best agent working alone. Each run lasted 30 minutes. Hidden tests of Pandoc passed with Gemini 4 Neon: 24.1% by the best of 47 single agents, 28.2% on average by 12 teams of four. With GPT-6 Sol: 15.9% by the best of 3, 23.9% by 4 teams of four. PolyBench with GPT-6 Luna, times as fast as before: 4.5 for the best of 5 single agents, 7.2 on average for 4 teams of ten.">
   </picture>
 </p>
 
@@ -50,15 +50,22 @@ counted the bugs fixed within two hours on each. One GPT-5.6 Luna agent fixed 7 
 Astra agent fixed 15 and four fixed 42 (+180%, or +127% without JerryScript, where OpenAI's safety filter refused agents
 on both sides). The single agents said they were done after 28 to 95 minutes.
 
-**A team beats the same agents working alone.** In [ProgramBench](https://arxiv.org/abs/2605.03546), agents rebuild a
-program from its documentation and a copy that they can run but not read. Four Gemini 4 Neon agents had 30 minutes for
-Pandoc, as a team or each on its own, with the same tools and the same machine, twelve times each way. The teams passed
-28.2% of the hidden tests on average, 20% more than the best of each four alone (23.4%). The weakest team beat the
-strongest single agent. The teams used 37% more tokens than four working alone. Both sides ran `goal run` under our
-launcher, which adds reminders and a test of each change before it lands.
+**A team beats the best agent working alone.** In [ProgramBench](https://arxiv.org/abs/2605.03546), agents rebuild a
+program from its documentation and a copy that they can run but not read. Here it was Pandoc, in 30 minutes. With Gemini
+4 Neon, teams of four passed 28.2% of the hidden tests on average, and the best of 47 single agents 24.1%. With GPT-6
+Sol it was 23.9%, against 15.9% for the best of three.
+
+[PolyBench](https://www.cs.colostate.edu/~pouchet/software/polybench/) is about speed: twelve numerical programs have to
+run faster and still be right, again after 30 minutes. Teams of ten GPT-6 Luna agents made them run 7.2 times as fast on
+average, and the best of five single agents 4.5 times. The goal gave every program an owner. Without owners, teams of ten
+reached 5.2 times.
+
+In all three, the weakest team beat the strongest single agent. An agent on a team used about as many tokens as one
+alone with GPT-6 Sol, and about a third more with the other two models. All of these ran `goal run`. On Pandoc our
+launcher added reminders and a test of each change before it lands.
 
 Most points in the first chart are one run per repository, so a step of a few bugs may be chance. Larger teams cost a
-lot more, and some tasks gain nothing from them. [All numbers, settings and costs](docs/scaling.md)
+lot more, and some tasks or models gain nothing from them. [All numbers, settings and costs](docs/scaling.md)
 
 ## How the agents work together
 

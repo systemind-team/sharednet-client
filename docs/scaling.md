@@ -7,7 +7,7 @@
   </picture>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/sharednet-team-vs-alone-dark.svg">
-    <img src="assets/sharednet-team-vs-alone-light.svg" width="400" alt="A team beats the same agents working alone. Hidden tests of Pandoc, a ProgramBench task, passed in 30 minutes with Gemini 4 Neon. One agent: 21.8% on average over 47 runs. Best of four, each alone: 23.4% over 12 groups. Four agents as a team: 28.2% over 12 runs.">
+    <img src="assets/sharednet-team-vs-alone-light.svg" width="400" alt="A team beats the best agent working alone. Each run lasted 30 minutes. Hidden tests of Pandoc passed with Gemini 4 Neon: 24.1% by the best of 47 single agents, 28.2% on average by 12 teams of four. With GPT-6 Sol: 15.9% by the best of 3, 23.9% by 4 teams of four. PolyBench with GPT-6 Luna, times as fast as before: 4.5 for the best of 5 single agents, 7.2 on average for 4 teams of ten.">
   </picture>
 </p>
 
@@ -20,12 +20,14 @@ agents did not help.
   twice on JerryScript and the chart has the mean. A small step may be chance, such as 7 to 9 bugs or 20 to 22. The
   benchmark's authors saw [two runs of one set-up](https://swesweep.com/multi-agent/) differ by up to 10 bugs (of 948)
   with five agents, and by up to 19 with one.
-- **The second chart shows what working together adds.** The same four agents did the same task together and apart,
-  twelve times each way. We have not made that comparison on SWE-sweep. The benchmark's authors
-  [have](https://swesweep.com/multi-agent/), with a swarm of their own and mostly on other repositories. For every model
-  they tried, five agents in a swarm fixed more bugs than five apart. When five Luna agents apart had to use the same
-  two hours, they did as well: they fixed 22 bugs and the swarm 18.5. Ten apart fixed 26 and a swarm of ten 33, or 51
-  when it also compacted its context.
+- **The second chart shows what working together adds.** The same model did the same task for the same 30 minutes, as
+  a team and alone. The green bar is the average team. The grey bar is the best single agent: the best of 47 with
+  Gemini 4 Neon, of 5 with GPT-6 Luna, and of only 3 with GPT-6 Sol. The tasks have different scores, so the bars are
+  drawn to a scale on which the best single agent is equally high in all three. We have not made that comparison on SWE-sweep.
+  The benchmark's authors [have](https://swesweep.com/multi-agent/), with a swarm of their own and mostly on other
+  repositories. For every model they tried, five agents in a swarm fixed more bugs than five apart. When five Luna
+  agents apart had to use the same two hours, they did as well: they fixed 22 bugs and the swarm 18.5. Ten apart fixed
+  26 and a swarm of ten 33, or 51 when it also compacted its context.
 - **A larger team costs more**, and the cost grows faster than the result.
 
 ## SWE-sweep: find and fix the bugs of a repository
@@ -106,19 +108,22 @@ done", which is now `--claims literal`.
 ## ProgramBench: the same agents, together and apart
 
 [ProgramBench](https://arxiv.org/abs/2605.03546) gives the agents a program and its documentation, but not its source,
-and asks them to rebuild it. Hidden tests compare the two. The program here is Pandoc, with 5,214 hidden tests. We
-graded these runs ourselves too, with the benchmark's own evaluator.
+and asks them to rebuild it. Hidden tests compare the two. The programs here are Pandoc, with 5,214 hidden tests, and
+ctags, with 2,258. We graded these runs ourselves too, with the benchmark's own evaluator.
+
+### Gemini 4 Neon on Pandoc
 
 | | Four agents as a team | Four agents, each alone |
 | --- | --- | --- |
 | Runs | 12 | 12 groups of four |
 | Time | 30 minutes | 30 minutes |
 | Machine | 8 cores and 40 GB for the team | 2 cores and 10 GB for each agent |
-| Hidden tests passed | **28.2%** (24.3% to 32.9%) | one agent: 21.8% (18.9% to 24.1%)<br>best of each four: 23.4% (21.3% to 24.1%) |
+| Hidden tests passed | **28.2%** (24.3% to 32.9%) | one agent: 21.8% (18.9% to 24.1%)<br>best of each four: 23.4% (21.3% to 24.1%)<br>best of all: 24.1% |
 | Tokens, median | 52 million | 38 million for the four |
 
-- **The result.** The team is 20% above the best of the four single agents, and 29% above the average one. The weakest of
-  the 12 teams passed more tests than the strongest of the 47 single agents. One single run of the 48 could not be graded.
+- **The result.** The average team is 17% above the best of the 47 single agents, 20% above the best of each four, and
+  29% above the average one. The weakest of the 12 teams passed more tests than the strongest single agent. One single
+  run of the 48 could not be graded.
 - **How it was run.** In six rounds on 21 and 22 November 2026, two teams and two groups of four at a time, in
   alternating order. The set-up and the rule for reading the result were written down before the first run. That plan had
   three rounds. While they ran, and before any run had a score, it was extended to six. The first three alone give the
@@ -129,12 +134,42 @@ graded these runs ourselves too, with the benchmark's own evaluator.
   rested for 30 seconds. Nobody had internet access: the network reached only the model service and the Room.
 - **Not equal.** The teams used 37% more tokens, so this is the same number of agents for the same time, not the same
   spending. The team's instructions also say how to share a repository, and to keep widening its own test cases.
-- **What this does not show.** It is one model, one program and 30 minutes, and it tests the team set-up as a whole, not
-  which part of it helps. The numbers are shares of one program's tests. ProgramBench's own score counts the programs
-  that pass every test, and none did here.
+- **What this does not show.** It tests the team set-up as a whole for 30 minutes, not which part of it helps. The
+  numbers are shares of one program's tests. ProgramBench's own score counts the programs that pass every test, and
+  none did here.
 - **One agent with more effort gets as far.** On 26 December 2026 the
   [benchmark's page for Pandoc](https://programbench.com/task/jgm__pandoc.5caad90/) listed one run of a single agent with
   the same model at `xhigh` effort, without our 30-minute limit. It passed 28.4%, about as much as our teams.
+
+### GPT-6 Sol on Pandoc and ctags
+
+| | Four agents as a team | One agent alone |
+| --- | --- | --- |
+| Runs | 4 on each program | 3 on each program |
+| Time | 30 minutes | 30 minutes |
+| Machine | 8 cores and 40 GB for the team | 8 cores and 40 GB for the one agent |
+| Hidden tests passed, Pandoc | **23.9%** (21.9% to 25.2%) | 14.9% (13.5% to 15.9%)<br>best of the three: 15.9% |
+| Hidden tests passed, ctags | **16.1%** (12.4% to 17.8%) | 13.8% (11.9% to 14.8%)<br>best of the three: 14.8% |
+| Tokens, median, Pandoc | 61 million | 15 million |
+| Tokens, median, ctags | 72 million | 17 million |
+
+- **The result.** On Pandoc the average team is 50% above the best of the three single agents, and the weakest team
+  passed more tests than any of them. On ctags it is 8% above the best one. There, one of the four teams fell behind two
+  of the three single agents, so with this few runs the gain may be chance. The chart leaves ctags out.
+- **The cost.** A team used about as many tokens as four single agents: 61 million against 61 on Pandoc, and 72
+  against 67 on ctags.
+- **How it was run.** On 18 November 2026, with `gpt-6-sol` at medium effort in the Codex CLI. The launcher, the
+  tools, the reminders and the instructions were those of the Gemini runs. The two sides ran at different hours of
+  that day, as part of a larger comparison of team set-ups. The single agents were a reference in it, not a planned
+  test.
+- **Teams with roles.** In three more teams on each program, one agent designed the interface and another kept the
+  shared library. They passed 23.9% on Pandoc and 19.1% on ctags. The chart leaves them out, because the Gemini teams
+  had no roles.
+- **Other programs and models.** For eight more pairs of a program and a model there are only one or two single agents.
+  In six of them the teams of four or eight did better on average. With `gpt-6-luna` on Pandoc it was a tie, and
+  `gpt-5-nano` on ctags passed no test either way.
+
+### The command
 
 ```sh
 sharednet goal run GOAL.md --type board \
@@ -145,11 +180,57 @@ sharednet goal run GOAL.md --type board \
   --until 'budget: 20000M tokens'      # the launcher stops the run after 30 minutes
 ```
 
-Agents had no roles: the goal calls them equal engineers. The runs used this repository at commit `efb2a72`, with a
-local change that restarts an agent after a temporary error, under a launcher of our lab. The launcher adds four things.
-With its merge gate, a change lands only if it builds in a clean copy and passes the agents' own tests. It sends the
-reminders and nudges, starts the agents of a team 30 seconds apart, and stops the run at the end of the time. The single
-agents ran under the same launcher.
+For GPT-6 Sol the four agents were `--agent codex:gpt-6-sol`. Agents had no roles: the goal calls them equal engineers.
+The runs used this repository at commit `efb2a72`, with a local change that restarts an agent after a temporary error,
+under a launcher of our lab. The launcher adds four things. With its merge gate, a change lands only if it builds in a
+clean copy and passes the agents' own tests. It sends the reminders and nudges, starts the agents of a team 30 seconds
+apart, and stops the run at the end of the time. The single agents ran under the same launcher.
+
+## PolyBench: the same agents, together and apart
+
+[PolyBench/C](https://www.cs.colostate.edu/~pouchet/software/polybench/) 4.2.1 is a collection of small numerical
+programs. The agents got twelve of them and 30 minutes to make them run faster on one core, with the same results. Each
+program is a file of its own. Afterwards our grader runs every program on two input sizes that the agents never saw. The
+score is how many times as fast as the original it runs, as a geometric mean over the twelve. A program with a wrong
+result counts as 1, as if nothing had been done.
+
+| | Ten agents, an owner for each program | Ten agents, no owners | One agent alone |
+| --- | --- | --- | --- |
+| Runs | 4 | 3 | 5 |
+| Times as fast as the original | **7.2** (6.0 to 8.1) | 5.2 (4.8 to 5.5) | 4.2 (3.8 to 4.5)<br>best of the five: 4.5 |
+| Fresh tokens, mean | 4.5 million | 7.4 million | 0.33 million |
+
+- **The result.** The average team with owners is 58% above the best of the five single agents, and the weakest team is
+  33% above it. The best version of each program from any of the five, put together, would be 5.0 times as fast. That is
+  still less than the weakest team.
+- **Owners.** The goal had a list of who owns which program, and asked every agent to change only its own and to share
+  what it found. The rest of the goal was the same for all, word for word.
+- **How it was run.** From 22 to 30 October 2026, with `gpt-6-luna` in the Codex CLI and `goal run` in its default
+  settings. Web search was off. An agent that said it was done early heard how much time was left.
+- **The machine.** Every agent worked at medium effort and had its own share, alone or in a team: one core and 2 GB. Two
+  of the single agents and two of the teams with owners had less, 0.3 of a core and 768 MB per agent.
+- **Not counted.** On 27 December we ran ten more single agents. Five ran out of memory after three minutes. For the
+  other five the model answered at half its October speed, so they got half as much done; the best reached 4.2 times.
+- **Graded together.** We graded all these runs on one machine on 27 December. The scores that 15 of them had got in
+  October were within 5% of the new ones.
+- **One wrong result.** One team's `seidel-2d` was wrong on an unseen size and counts as 1.
+- **A token budget.** The runs with 0.3 of a core had a budget of 1 million fresh tokens. No single agent came near it.
+  It ended the two teams with owners after 28 and 29 minutes. It also ended three more teams without owners, after 11 to
+  19 minutes. Those are not in the table; they reached 4.5 times.
+- **More time for one agent.** In October, two single agents with 90 minutes, and a reminder to measure again every
+  five, reached 4.9 and 4.5 times.
+- **Smaller teams.** Ten teams of three, four of them with owners, reached 4.7 times on average in October.
+- **Three hours.** In November, three more teams of ten with owners stood at 8.6 times on average after 30 minutes and
+  at 10.8 after three hours. Three without owners stood at 5.4 and 7.0.
+
+```sh
+# once per agent: --agent codex:gpt-6-luna
+sharednet goal run GOAL.md --type board --agent codex:gpt-6-luna … \
+  --image <gcc plus the agents' tools> --web-search off --turn-limit 30m \
+  --until 'check: <fails, and says how much time is left>' --until 'said: /^DONE$/' --until 'after: 30m'
+```
+
+The runs used this repository at commit `d5c245c`.
 
 ## Where more agents did not help
 
@@ -158,3 +239,13 @@ agents ran under the same launcher.
 - **Ten other ProgramBench programs**, in the same report: with `gpt-6-luna`, teams of 2 to 32 agents passed 42% to 49%
   of the hidden tests, with no clear trend. One agent passed 26%, but it got only one turn, because nobody was there to
   wake it. With `gpt-6.1-terra` it was 58.6% for two agents and 64.4% for 16.
+- **One program to make faster.** On a C++ solver for minimum-cost flow, teams of three and ten `gpt-6-luna` agents did no
+  better on average than one agent in 30 minutes. The best run of all was a single agent. [Our notes from
+  October](https://www.wangxisen.com/blogs/do-agent-teams-just-try-harder) describe these runs and the first ones on
+  PolyBench.
+- **Teams against one agent, elsewhere on ProgramBench.** In 30 minutes on Pandoc, twelve teams of four `gpt-6-luna`
+  agents passed 12.9% and two single agents 12.4%. One team of 16 `gpt-5.6-sol` agents passed 13.9% there and one
+  agent 18.3%. On DataSurgeon, a small program, twelve teams of four Qwen3.5 9B agents passed 35% on average. That is
+  more than one agent alone (29% over 24 runs), but less than the best of four alone would (41%, worked out from those
+  24). With another runner of ours, one Claude Sonnet 5.5 agent passed 316 of FFmpeg's 3,041 hidden tests and a team
+  of four 273.
