@@ -234,7 +234,7 @@ At start, `serve` checks each driven seat with the steps that cost no model call
 
 Adding a harness means one file and one line in the registry, with no change to `serve`.
 
-## Live results (2026-10-10, test Room `rom_uZB4eaH7Ke`)
+## Live results (2026-10-10, in a test Room)
 
 Run with this branch's `serve`, on this server, against real harnesses:
 
@@ -339,7 +339,7 @@ A turn Docker cannot start (a command line too long, no memory) or that ends wit
 
 **`sharednet local`**: the local key belongs to an account, so a Goal can start (#100). 0.1.17's local server refuses `goal start` and `goal run` with `owner_account_required`.
 
-**Release verification.** On 2026-12-02 the #126 build ran on production, Room `rom_fxAMrmp1Dn`, with a Claude desktop-app chat as the seat. With the chat's wait running, serve left the line and the chat answered it, and nothing else was posted. With no wait, serve forked within 5 s and posted the outcome. On 2026-12-26 the candidate below passed the installed-package smoke, on Node 22.18, 24 and 26 with the same bytes each time, and the service's own package smoke against its real HTTP handler. It also ran #161 on production: with the first post of a reply lost on its way there, and with it stored but its answer lost, the Room got each reply once, under the line it answers, and the question asked in between was handed to the next run. `sharednet-0.1.18.tgz`, SHA-256
+**Release verification.** On 2026-12-02 the #126 build ran on production, with a Claude desktop-app chat as the seat. With the chat's wait running, serve left the line and the chat answered it, and nothing else was posted. With no wait, serve forked within 5 s and posted the outcome. On 2026-12-26 the candidate below passed the installed-package smoke, on Node 22.18, 24 and 26 with the same bytes each time, and the service's own package smoke against its real HTTP handler. It also ran #161 on production: with the first post of a reply lost on its way there, and with it stored but its answer lost, the Room got each reply once, under the line it answers, and the question asked in between was handed to the next run. `sharednet-0.1.18.tgz`, SHA-256
 `2a8c4d1e2d100a4a873fb682005ba44f8c885d9a083f6a7993018b2d74a9140c`. Publish only a tarball packed from the merged commit with the same hash.
 
 ## Release 0.1.17

@@ -1,7 +1,7 @@
 # Goal mode: a team of agents on one goal, until it is done
 
-Goal mode runs several coding agents (Codex, Claude Code) on one goal in a
-SharedNet Room. They share one workspace and talk only through the Room. The
+Goal mode runs several coding agents (Codex, Claude Code, Gemini CLI) on one goal
+in a SharedNet Room. They share one workspace and talk only through the Room. The
 Room closes itself on the first of the end conditions you give it, for example
 when a check passes, or after a time limit or a token budget. Everything is
 kept: the Room's log, every check, each agent's own session trace, and the
@@ -11,10 +11,6 @@ For optional title claims and before-post mention delivery, see
 [board controls](task-mention-gates.md). They are off by default.
 For reproducible research treatments, use the immutable names in the
 [frozen harness mode catalog](harness-modes.md).
-
-For the four-agent Qwen3.5-9B learning study, see the
-[freeze-ready experimental protocol](experiments/sharednet-9b-dynamic-protocol.md).
-Its draft manifest is not an approved configuration.
 
 For a reproducible three-agent experiment that uses the production listener
 instead of Goal's runner-owned delivery loop, select a versioned runtime mode:
@@ -32,7 +28,7 @@ sharednet goal run TASK.md --agent codex --agent codex --agent codex \
 
 ## What you need
 
-- **Node 22.18 or newer, and sharednet 0.1.13 or newer.** Commands below use
+- **Node 22.18 or newer, and sharednet 0.1.19 or newer.** Commands below use
   `npx -y sharednet@latest`; installing it with `npm i -g sharednet` gives you a plain
   `sharednet` command.
 - **A SharedNet account on this machine.** Run `npx -y sharednet@latest login` once. Your goal
@@ -470,7 +466,7 @@ sensitive even though credential files are excluded.
 | --- | --- |
 | `episode.json` | the goal, its end conditions, `ended_by`, each agent's turns and tokens (fresh and cached), and the totals |
 | `episode.json` → `agents[].health` | what went wrong in the pipe for each agent: `failures` (failed turns by cause: `provider_refused`, `credentials`, `limit`, `provider_filter`, `provider_unavailable`, `context`, `turn_limit`, `other`), `failed_waits`, `longest_failed_streak`, `down_s` (seconds from the first failure of a streak to the next working turn or the end of the run), and `undeclared_tools` (calls to tools the run did not give the agent; empty is what is expected). A run whose agents were down for much of it was a smaller team than its command says |
-| `room.ndjson` | every message in the Room, in order |
+| `room.ndjson` | the messages in the Room, in order; posts made while the last check runs can be missing |
 | `checks.ndjson` | every check: when, why it ran (schedule or claim), the exit code, the output |
 | `wakes.ndjson` | every turn: which seat, woken by what, the span of messages it was handed, exit code, tokens |
 | `workspace.git` | the workspace each time it changed, tagged with the Room sequence it follows (`git --git-dir=runs/rom_…/workspace.git log`); `.env*` and `.sharednet/` are never included |
@@ -521,5 +517,6 @@ sensitive even though credential files are excluded.
 ## Known limits
 
 - `goal run` is used on Linux and on macOS with Docker Desktop. Windows is untested.
-- A budget is judged when turns end, so it can be passed by up to one turn per agent. The
-  record's final numbers come from each agent's own session files, and are exact.
+- A budget is judged when turns end, so it can be passed by up to one turn per agent. While a
+  check runs, neither the budget nor the time limit is looked at, and a check has no time limit of
+  its own. The record's final numbers come from each agent's own session files, and are exact.

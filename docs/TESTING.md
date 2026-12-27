@@ -65,7 +65,7 @@ service's pull requests:
 - SharedNet #188–#190: the owner's three-Codex research goal against the
   hosted service.
 
-Claude Code seats have not run live.
+Claude Code seats have since run in live goals, on Linux.
 
 `--resume-from` ran once with real agents, on 2026-11-20: two Codex 0.162.1 seats
 (`gpt-6-luna`) in Docker against the client's own handler and in-memory store. In a first Goal

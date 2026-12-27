@@ -28,7 +28,7 @@ my-goal/
 Then, inside `my-goal/`, open a session for yourself (the coordinator) and start the goal:
 
 ```bash
-npx -y sharednet@latest login        # once per machine
+npx -y sharednet@latest login
 SID=$(npx -y sharednet@latest session start --runtime custom --new --json \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["session_id"])')
 ROOM=$(npx -y sharednet@latest goal start TASK.md --session "$SID" --name "my goal" \

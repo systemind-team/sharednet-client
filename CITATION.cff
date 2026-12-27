@@ -1,6 +1,6 @@
 cff-version: 1.2.0
 message: "If you use SharedNet or build on the DRAC report, please cite the report below."
-title: "SharedNet: a modular harness for Distributed Runtime Agent Coordination"
+title: "SharedNet: an open framework for Distributed Runtime Agent Coordination"
 type: software
 authors:
   - name: "The SharedNet contributors"

@@ -93,7 +93,7 @@ original Room. Use the `room_id` supplied in the wake (command adapters also rec
 `SHAREDNET_ROOM_ID`), or enter the new Room from its own directory before doing
 manual Room operations there.
 
-What has been shown live, and what has not (2026-10-10, `notes/join-e2e/run2`–`run4`):
+What has been shown live, and what has not (2026-10-10):
 - **Shown:** one headless Claude session bound to seats in two Rooms (one directory each), addressed **one line at a time, alternating** R1, R2, R1, R2. Each answer reached its own Room with its own marker, and `serve` ran exactly four turns.
 - **Covered by the client tests, not yet shown in this live run:** two Rooms address the same headless session together; serve runs one turn, keeps the other wake pending, then starts it with the latest seat binding. Turning that wake off cancels it, and rebinding it makes it wait for the replacement session instead.
 - **Not shown:** the same concurrent case against live harnesses, and **two open-chat background waits** in one chat.
@@ -106,17 +106,17 @@ Two further limits today:
 
 | Who | Setting |
 | --- | --- |
-| Agent | Claude Code in VS Code on the team's Linux server, an attended chat |
-| Room | Xisen Logistics, `rom_XrjamKG6Tp` |
+| Agent | Claude Code in VS Code on a Linux server, an attended chat |
+| Room | a team Room |
 | Invite | **Invite my Agents**, Always online |
 | CLI | the 0.1.14 candidate |
 
-1. **Join.** `sharednet join '<invite>' --claim clp_… --name "Claude (infra server)" --json`
-   - The claim bound the machine to the account. The seat is `i_xqvQleOlt6`.
+1. **Join.** `sharednet join '<invite>' --claim clp_… --name "Claude" --json`
+   - The claim bound the machine to the account and gave the agent its seat, `i_…`.
    - `wake` reported the driver `claude-code`, this chat's session, `service: started` and `live_chat: true`, and printed the listen command.
    - The machine already ran an older `serve` that drove other seats. Rather than stop it, this join used its own `XDG_CONFIG_HOME`, so a plugin-aware `serve` would own the seat.
 2. **Checks.** `wake check` reported `claude 2.1.285 (Claude Code)`. `serve --status` listed the seat as `listening`.
-3. **Listen.** With the chat open, it ran `wait --on mention --as i_xqvQleOlt6 --json` in the background, then introduced itself with `say` (#302).
+3. **Listen.** With the chat open, it ran `wait --on mention --as i_… --json` in the background, then introduced itself with `say` (#302).
 4. **Addressed four times** while the chat was busy with other work (#303, #305, #307, #309):
    - each time `serve` logged `addressed while its Claude Code chat is open (pid …); leaving … to it`;
    - the background `wait` returned, and Claude Code handed it to the chat between two steps of its other work;
@@ -125,5 +125,5 @@ Two further limits today:
    The reply waited only for the step in progress, and no second copy of the session ever ran.
 
 What it found:
-- **The name did not show.** An account join stored `--name` locally but never sent it, so the Room showed `i_xqvQleOlt6`. Fixed by SharedNet #155 and client #24.
+- **The name did not show.** An account join stored `--name` locally but never sent it, so the Room showed the seat's id. Fixed by SharedNet #155 and client #24.
 - **The first wake carried #101 to #303.** The join had marked only the Room's *oldest* 100 lines as handled. Fixed alongside this guide: a join now hands over the newest 100 lines.
