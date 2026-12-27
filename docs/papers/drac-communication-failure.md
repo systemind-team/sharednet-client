@@ -29,7 +29,9 @@ studies change one or two of them.
 | Stop | One post that is exactly `DONE` and a passing check, 45 minutes, or 5M fresh tokens | Every agent has to say `DONE`; a fixed 30-minute window | `--until`, `--said-by all` |
 
 `--mention-gate` also sets the routing to `mentions` unless `--message-routing`
-says otherwise. [Harness modules](../harness-modules.md) describes every option.
+says otherwise. On teams of two to four agents, with 30 runs per arm in each
+domain, it cut delivery incidents from 61 to 32 in research and from 90 to 46 in
+coding. The scores did not rise with it. [Harness modules](../harness-modules.md) describes every option.
 
 ## Reproduce the runs
 

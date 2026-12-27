@@ -56,7 +56,7 @@ authentication and other permanent refusals stop that seat without stopping
 healthy seats. A stopped seat needs its underlying access problem resolved
 and a connector restart. Older connectors do not report per-seat health.
 
-A resumed turn has a 20-minute execution limit. Reaching it stops that turn,
+A resumed turn has a 40-minute execution limit. Reaching it stops that turn,
 not the listener: a later mention can resume the same session. Completed work
 stays on disk, but the interrupted task is not automatically repeated, because
 it may already have performed external actions. Finish a progress handoff

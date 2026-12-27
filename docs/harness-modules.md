@@ -10,24 +10,24 @@ of the same kind.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/sharednet-modules-dark.svg">
-  <img src="assets/sharednet-modules-light.svg" alt="The seven modules of a goal run, each under the part of the run it configures, with its reference setting and its options">
+  <img src="assets/sharednet-modules-light.svg" alt="A goal run: a goal goes to a team, whose agents post to and read from a Room and work in one workspace, which a check judges. Under each part is its module, with its default and the flags used most. Start: all get the goal at once; --resume-from, --room. Team: the agents you name; --agent, --reasoning-effort, --roster, --probe. Board: plain posts; --task-board, --task-judge, --task-gate, --message-schema. Activation: any new post, once quiet for 2 seconds; --message-routing, --loop, --turn-policy, --turn-limit. Delivery: every post since the last turn; --mention-gate, --topology, --activity-view. Workspace: one shared folder; --workspace. Stop: the first condition to be met; --until, --said-by, --claims, --check-every.">
 </picture>
 
 The top row is what a run is made of. Under each part is the module that configures it, its
-reference setting in italics, and its `goal run` options. A dashed entry is an alternative the
-report studied that has no option yet.
+reference setting in italics, and the options used most. The table below has all of them.
 
 A run that sets no option runs with the reference settings, which is how `goal run` behaved
-before any of these options existed. A run records what it used in `episode.json`.
+before any of these options existed. A run records what it used in `episode.json`, except for
+`--check-every` and `--quiet-checks`.
 
 ## The modules
 
 | Module | Decides | Reference setting | Options |
 | --- | --- | --- | --- |
-| Team | who is on the team | the seats you name, one model each | `--agent` (once per seat), `--reasoning-effort`, `--context-window`, `--compact-at`, `--probe` + `--probe-every`, `--roster` |
-| Start | how the goal reaches the team | every seat gets the goal at once | none yet |
-| Activation | what resumes a seat, and when its turn ends | a teammate's post resumes every idle seat once the board has been quiet for 2 s | `--message-routing`, `--turn-policy`, `--loop` + `--rest`, `--turn-limit`, `--disallow-tools` |
-| Delivery | which posts a resumed seat is given, and what else comes with them | everything new at the start of the turn; more on `sharednet read` | `--mention-gate`, `--topology`, `--activity-view[=runner]` |
+| Team | who is on the team | the seats you name, one model each | `--agent` (once per seat), `--reasoning-effort`, `--claude-effort`, `--context-window`, `--compact-at`, `--probe` + `--probe-every`, `--roster`, `--seats` |
+| Start | how the goal reaches the team | new agents, who all get the goal at once | `--resume-from` + `--earlier-rooms`, `--room` |
+| Activation | what resumes a seat, and when its turn ends | a teammate's post resumes every idle seat once the board has been quiet for 2 s | `--message-routing`, `--loop` + `--rest`, `--turn-policy`, `--turn-limit`, `--active-turns`, `--disallow-tools` |
+| Delivery | which posts a resumed seat is given, and what else comes with them | everything new at the start of the turn; more on `sharednet read` | `--mention-gate`, `--topology`, `--activity-view[=runner\|board]` |
 | Board | what a post is, and what a seat may publish | plain posts | `--task-gate`, `--task-judge`, `--task-board`, `--message-schema`, `--type compiled` |
 | Stop | when the run ends | the first `--until` trigger to fire | `--until`, `--said-by`, `--claims`, `--check-every`, `--quiet-checks` |
 | Workspace | where work lands | one shared `/workspace` that every seat writes to | `--workspace` |
@@ -38,7 +38,9 @@ that every option has one place.
 ### Team
 
 - `--agent <harness>:<model>`, once per seat, with `--reasoning-effort`, `--context-window` and
-  `--compact-at` for the seats' models.
+  `--compact-at` for the Codex seats' models and `--claude-effort` for the Claude Code seats.
+- `--seats own` makes each agent a seat of your account, kept to this Room, in place of a guest.
+  See [goal-mode.md](goal-mode.md).
 - New: `--probe <command> --probe-every 5m` adds a participant with no model behind it. The
   runner runs the command on a fixed clock in the checks container, on the shared workspace, and
   posts what it prints as a `[probe]` line to `@all`. Empty output posts nothing; each run is
@@ -52,8 +54,14 @@ Not yet: adding or retiring a seat during a run, roles.
 
 ### Start
 
-`goal run` has one way to start: every seat receives the goal in its first turn. The planner-first
-and staggered starts of the report have no option yet.
+Every seat receives the goal in its first turn, and all first turns start at once.
+
+- `--resume-from <record>` gives the goal to the same agents as an earlier run, each in its own
+  session, with `--earlier-rooms <file>` for what was said before. `--room <rom_…>` gives it in a Room
+  whose last goal has ended. See [goal-mode.md](goal-mode.md).
+
+The planner-first and staggered starts of the report have no option yet. (`runtime/serve-first@1` is a
+frozen three-agent mode in which only the first agent is called.)
 
 ### Activation
 
@@ -72,11 +80,10 @@ and staggered starts of the report have no option yet.
   wake`, the reference setting, resumes a seat only on a post. See [goal-mode.md](goal-mode.md).
 - `--turn-limit <duration>`: the longest a turn may run. In runner-owned runs, omit it
   for no per-turn time limit; the Goal's `--until` conditions still stop the run.
+- `--active-turns <n>`: at most so many turns run at once; the other seats wait in order.
 - New: `--disallow-tools <Tool,Tool>` withholds the named tools from Claude Code seats. Its use
   here is `ScheduleWakeup`: a seat that schedules its own wake stays inside its turn until then,
   and the runner cannot resume a seat that is in a turn. See [goal-mode.md](goal-mode.md).
-
-Not yet: resuming seats on a timer.
 
 ### Delivery
 
@@ -111,7 +118,8 @@ Not yet: resuming seats on a timer.
   row; above that, the reader's own row, what looks wrong and a count. The whole table is rewritten
   every minute to `/run/sharednet/activity.md`, a read-only mount of the record's `live/` in every
   seat's container. It reads nothing of the workspace's contents, so it means the same for any
-  goal. A file is named relative to the workspace under any name the image links to it (asked once
+  goal. It sees the files written with Codex's patch tool or Claude Code's edit tools, not those that
+  a shell command or Gemini writes. A file is named relative to the workspace under any name the image links to it (asked once
   of the checks' container), so two seats writing one file through different paths show together.
   Under standing claims it takes whose claim stands from that module.
 
@@ -199,4 +207,3 @@ with `index.ts` holding their defaults, the run record and the environment a sea
 1. The reference setting stays the behaviour before the change; new behaviour is opt-in.
 2. An option belongs to one module. If it changes two, name the one it is for and say so here.
 3. An experiment changes one module at a time and records it in `episode.json`.
-4. Protocol definitions belong to the research repository; this repository implements them.

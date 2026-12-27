@@ -33,4 +33,3 @@ A source merge is not an npm release. Version bumps, compatibility notes and
 artifact evidence belong in a release PR. Publish only from its reviewed,
 merged commit when the owner authorizes release, then verify the actual
 registry package and distribution tag. PR CI never publishes or auto-merges.
-This foundation keeps 0.1.8 and must not overwrite its registry artifact.
