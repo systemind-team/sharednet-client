@@ -143,7 +143,7 @@ agent begins a message with NOT followed by its claim (`NOT DONE`); anything els
 standing. While its claim stands the agent rests: only a line that names it starts its next turn,
 not `@all`, an unaddressed line or the end of its `--loop self` rest. That turn is handed the lines
 that name it and the count of the others. The Room ends when every claim stands and no turn has run
-for 15 seconds. `episode.json` records `claims` and, per agent, `held_wakes` (wakes that did not
+for 15 seconds. When a `check` then fails, any agent's next `DONE` runs it again. `episode.json` records `claims` and, per agent, `held_wakes` (wakes that did not
 become a turn); `routing.ndjson` marks those wakes `claim_stands: true`.
 
 `--claims literal` keeps the rule from before: a claim stands until the agent says anything else in

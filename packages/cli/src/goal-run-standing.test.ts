@@ -160,6 +160,26 @@ describe("goal run --said-by all: claims stand", () => {
     expect([looks, result.ended_by?.trigger, result.ended_by?.detail]).toEqual([4, "said /^DONE\\b/", "all 2 agents: DONE: lexer"]);
   });
 
+  it("runs a failed check again when a seat whose claim stands says DONE again, and not before", async () => {
+    const out = await temporary();
+    const pages = [[line(2, "codex-1", "DONE")], [line(3, "codex-2", "DONE")], [], [line(5, "codex-1", "@codex-2 I am on it")], [], [line(6, "codex-1", "DONE")]];
+    const goal = { message_id: "msg_goal000001", sequence: 1, until: [...UNTIL, "check judge"], started_at: AT, ended_by: null };
+    const client = {
+      async request(method: string, path: string, _token: string, body?: unknown) {
+        if (method === "GET" && path === `/rooms/${ROOM}`) return { room: { id: ROOM, state: "open", goal }, memberships: [] };
+        if (method === "GET") return { items: pages.shift() ?? [] };
+        if (path.endsWith("/close")) return { room: { state: "closed", goal: { ...goal, ended_by: { ...(body as object), at: AT } } } };
+        return { message: {} };
+      },
+    } as unknown as ApiClient;
+    const board = new ClaimBoard([{ name: "codex-1", member_id: member("codex-1") }, { name: "codex-2", member_id: member("codex-2") }]);
+    const checkedWith: number[] = [];
+    let tick = Date.parse(AT);
+    const result = await goalWatch(client, "sni_member", "snk_owner", { roomId: ROOM, workspace: out, out, checkEveryMs: 86_400_000, quietChecks: false, claimsByAll: [member("codex-1"), member("codex-2")], standing: { board, quiet: () => true } }, { now: () => new Date((tick += 5_000)), sleep: async () => undefined, snapshot: null, check: async () => { checkedWith.push(pages.length); return { exitCode: checkedWith.length > 2 ? 0 : 1, output: "" }; } });
+    // Once as the Room opens, once when both have said DONE, and once more for the DONE after the failed check.
+    expect([checkedWith, result.ended_by?.trigger]).toEqual([[6, 4, 0], "check judge"]);
+  });
+
   it("by default, rests a seat whose claim stands: @all and its own rest do not wake it; a line naming it does, with only that line and a count of the others", async () => {
     const said: unknown[] = [];
     let seen = 1;

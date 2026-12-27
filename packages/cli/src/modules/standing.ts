@@ -45,7 +45,7 @@ export function stalledNote(imperative: string, standing: number, seats: number)
 export class ClaimBoard {
   private readonly seats: Map<string, string>;
   private readonly standing = new Set<string>();
-  /** Goes up whenever a claim starts or stops standing. */
+  /** Goes up whenever a claim is made, made again or taken back: a failed check asks for DONE again, and that has to run it again. */
   version = 0;
 
   constructor(seats: ReadonlyArray<{ name: string; member_id?: string | null }>) {
@@ -63,7 +63,7 @@ export class ClaimBoard {
       return "withdraw";
     }
     if (!isClaim(line.content)) return null;
-    if (!this.standing.has(name)) this.version += 1;
+    this.version += 1;
     this.standing.add(name);
     return "claim";
   }
