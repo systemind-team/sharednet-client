@@ -90,6 +90,8 @@ describe("cron", () => {
     expect(nextCronTime(parseCron("0 0 13 * 5"), NOW)).toBe(local(2026, 10, 9, 0, 0));
     // With the weekday left open, only the 13th.
     expect(nextCronTime(parseCron("0 0 13 * *"), NOW)).toBe(local(2026, 10, 13, 0, 0));
+    // "*/2" is a restriction too: every other day of the month, not every day.
+    expect(nextCronTime(parseCron("0 9 */2 * *"), NOW)).toBe(local(2026, 10, 7, 9, 0));
   });
 });
 
