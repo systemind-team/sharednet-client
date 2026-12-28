@@ -141,8 +141,8 @@ describe("a topology of one's own", () => {
 
   it("does with a few lines of Python what islands:2 does from the inside", async () => {
     const draw = await program("isles.py", `import json, sys
-names, k = [a["name"] for a in json.load(sys.stdin)], int(sys.argv[1])
-print(json.dumps({n: [m for j, m in enumerate(names) if j % k == i % k and m != n] for i, n in enumerate(names)}))
+names, k = [a["name"] for a in json.load(sys.stdin)["team"]], int(sys.argv[1])
+print(json.dumps({"reaches": {n: [m for j, m in enumerate(names) if j % k == i % k and m != n] for i, n in enumerate(names)}}))
 `);
     const own = await draw("./isles.py:2"), built = parseTopology("islands:2"), names = seats.map(({ name }) => name);
     expect(reachesOf(names, own)).toEqual(reachesOf(names, built));
@@ -158,29 +158,31 @@ print(json.dumps({n: [m for j, m in enumerate(names) if j % k == i % k and m != 
 team=$(cat)
 case "$team" in *'"name":"a","model":"strong"'*) ;; *) echo "no team" >&2; exit 1;; esac
 [ -z "$TOPOLOGY_TEST_KEY" ] || { echo "a key" >&2; exit 1; }
-echo '{"a":["e","b","a"],"b":[],"c":["a"],"d":["a"],"e":["a"]}'
+echo '{"tell":"a leads.","reaches":{"a":["e","b","a"],"b":[],"c":["a"],"d":["a"],"e":["a"]}}'
 `, 0o755);
       const own = await draw();
-      expect(own).toMatchObject({ kind: "own", program: "./mine", argument: null, reaches: { a: ["b", "e"], b: [], c: ["a"], d: ["a"], e: ["a"] } });
+      expect(own).toMatchObject({ kind: "own", own: { program: "./mine", argument: null }, reaches: { a: ["b", "e"], b: [], c: ["a"], d: ["a"], e: ["a"] } });
       const help = (seat: string) => topologyHelp(seat, seats.map(({ name }) => name), own).join(" ");
       expect(help("a")).toContain("What you say reaches b, e; you hear c, d, e.");
       expect(help("b")).toContain("What you say reaches nobody; you hear a.");
+      expect(help("b")).toContain("a leads.");
       expect(help("e")).toContain("What you say reaches a, and you hear the same.");
       expect(help("e")).toContain("whom each one reaches: a → b, e; b → nobody; c → a; d → a; e → a.");
-      expect(describeModules({ ...DEFAULT_MODULES, topology: own }).topology).toEqual({ program: "./mine", sha256: expect.stringMatching(/^[0-9a-f]{64}$/u), reaches: (own as { reaches: unknown }).reaches });
+      expect(describeModules({ ...DEFAULT_MODULES, topology: own }).topology).toEqual({ program: "./mine", tell: "a leads.", sha256: expect.stringMatching(/^[0-9a-f]{64}$/u), reaches: (own as { reaches: unknown }).reaches });
     } finally { delete process.env.TOPOLOGY_TEST_KEY; }
   });
 
   it("says what is wrong with a program before a Room opens", async () => {
     const says = async (text: string, name = "t.py", given?: string) => (await program(name, text))(given).then(() => "nothing", (error: Error) => error.message);
-    expect(await says("print('hello')")).toContain('it has to print JSON such as {"a": ["b"]}, and printed: hello');
+    expect(await says("print('hello')")).toContain("it has to print a JSON object, and printed: hello");
     expect(await says("import json\njson.loads('')")).toMatch(/it failed: .*Expecting value/u);
-    expect(await says(`print('{"a":["b"],"b":[],"c":[]}')`)).toContain("it says nothing about d, e");
-    expect(await says(`print('{"a":["z"],"b":[],"c":[],"d":[],"e":[]}')`)).toContain('"z" is not on the team: a, b, c, d, e');
-    expect(await says(`print('{"a":"b"}')`)).toContain("a needs a list of names");
-    expect(await says("print('[]')")).toContain("it has to print an object");
-    expect(await says("x", "t.rb")).toContain("./t.rb is not executable (chmod +x)");
-    expect(await says("x", "t.py", "./other.py:3")).toContain("there is no file ./other.py");
+    expect(await says(`print('{"reaches":{"a":["b"],"b":[],"c":[]}}')`)).toContain("it says nothing about d, e");
+    expect(await says(`print('{"reaches":{"a":["z"],"b":[],"c":[],"d":[],"e":[]}}')`)).toContain('"z" is not on the team: a, b, c, d, e');
+    expect(await says(`print('{"reaches":{"a":"b"}}')`)).toContain("a needs a list of names");
+    expect(await says("print('[]')")).toContain("it has to print a JSON object");
+    expect(await says("print('{}')")).toContain('such as {"reaches": {"a": ["b"]}}, and it answered {}');
+    expect(await says("x", "t.rb")).toContain("--topology ./t.rb: it is not executable (chmod +x)");
+    expect(await says("x", "t.py", "./other.py:3")).toContain("--topology ./other.py: there is no such file");
     expect(() => parseTopology("tree.py")).toThrow(/given by its path, as in \.\/tree\.py/u);
   });
 });

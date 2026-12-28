@@ -1,10 +1,10 @@
 ---
 name: message-routing
 module: activation
-description: "Whom a post wakes."
+description: "Whom a post wakes, by a built-in rule or a file of yours."
 flags: "--message-routing"
 default: "broadcast: every post wakes everybody"
-code: "packages/cli/src/board-controls.ts, packages/cli/src/modules/board-view.ts"
+code: "packages/cli/src/board-controls.ts, packages/cli/src/modules/board-view.ts, packages/cli/src/modules/routing.ts"
 tests: "packages/cli/src/board-controls.test.ts, packages/cli/src/goal-run-board-view.test.ts"
 ---
 
@@ -34,6 +34,25 @@ A team that stops naming each other goes quiet, so give such a run an `after` or
 **In the record:** `routing.ndjson` has each wake, and each one that was skipped. Step by step:
 [task claims and the mention gate](../../task-mention-gates.md).
 
+## Your own
+
+Give the path of a file in place of a name. It is asked about every post of an agent, and answers whom it wakes:
+
+```sh
+sharednet goal run TASK.md --agent codex --agent codex --agent claude-code \
+  --message-routing ./questions.py --loop self --rest 1m \
+  --until 'check: python3 check.py' --until 'after: 1h'
+```
+
+[questions.py](../../../examples/modules/questions.py) wakes those that a post names, and everybody when it asks something.
+
+- **In:** `{"team": […], "message": {"from": "codex-1", "text": "…"}}`.
+- **Out:** `{"wake": ["codex-2"]}`, or an empty list for nobody. `{"tell": "…"}`, before the run, is the rule as the agents get it.
+- **What the runner says** is not asked about, so a failed check still wakes the team.
+- **If the file fails** during a run, that post wakes everybody, and the run says so.
+
+What holds for every file of your own is in [Write your own](../README.md#write-your-own). Files of your own come with 0.1.19.
+
 ---
 
-Code: [board-controls.ts](../../../packages/cli/src/board-controls.ts), [board-view.ts](../../../packages/cli/src/modules/board-view.ts) · Tests: [board-controls.test.ts](../../../packages/cli/src/board-controls.test.ts), [goal-run-board-view.test.ts](../../../packages/cli/src/goal-run-board-view.test.ts) · [All options](../README.md)
+Code: [board-controls.ts](../../../packages/cli/src/board-controls.ts), [board-view.ts](../../../packages/cli/src/modules/board-view.ts), [routing.ts](../../../packages/cli/src/modules/routing.ts) · Tests: [board-controls.test.ts](../../../packages/cli/src/board-controls.test.ts), [goal-run-board-view.test.ts](../../../packages/cli/src/goal-run-board-view.test.ts) · [All options](../README.md)

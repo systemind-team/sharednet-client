@@ -10,6 +10,7 @@ import { ACTIVITY_HELP, TASK_BOARD_HELP, TASK_JUDGE_HELP, renderActivity } from 
 import { apart, firstTurnNote, Relay, type FirstTurn } from "./modules/first-turn.ts";
 import { ClaimBoard, missingNote, QUIET_MS, restingNote, STALL_LOOK_S, stalledNote, standingRule, type Claims } from "./modules/standing.ts";
 import { seatLabel } from "./modules/team.ts";
+import { OwnRouting } from "./modules/routing.ts";
 import { reachable, topologyHelp } from "./modules/topology.ts";
 import { UnderWay } from "./modules/under-way.ts";
 import { COMMITS_EVERY_MS, MERGES, OVERLAY_NEEDS, SeatWorkspaces, layerPath, limited, marked, stopMarked, workspacesRule, type Merge, type MergeOutcome, type WorkspaceKind } from "./modules/workspaces.ts";
@@ -713,18 +714,22 @@ export interface WakeShape {
   through: number;
 }
 
-export type MessageRouting = "broadcast" | "mentions" | "mentions-only" | "board";
+/** `own`: by a file of somebody's own (modules/routing.ts). */
+export type MessageRouting = "broadcast" | "mentions" | "mentions-only" | "board" | "own";
 /**
  * Routing chooses wake recipients, not board visibility. A message that names no known seat
  * wakes everyone under `mentions` and nobody under `mentions-only`; `@all` wakes everyone in both.
  * Under `board` (with `--activity-view=board`) a message wakes the seats it names and those it
  * `concerns`: whoever holds or helps an item it is about. `@all` wakes nobody; the board counts it.
+ * Under `own` it wakes those it `concerns` by somebody's own file; what the runner or the owner says goes by `mentions`.
  */
 export function routeWake(wake: WakeShape, seat: { name: string }, seats: Array<{ name: string; member_id?: string | null }>, mode: MessageRouting, concerns?: (message: WakeShape["messages"][number]) => boolean): WakeShape {
   if (mode === "broadcast") return wake;
   const me = seats.find(other => other.name === seat.name);
   // The runner's own @all lines (a probe, a check) are machinery, and reach everyone.
   const fromRunnerToAll = (message: WakeShape["messages"][number]) => message.sender?.name === "runner" && mentions(message.content, { memberId: "", name: "all" });
+  const fromSeat = (message: WakeShape["messages"][number]) => seats.some(other => (message.sender?.member_id && other.member_id === message.sender.member_id) || other.name === message.sender?.name);
+  if (mode === "own") return { ...wake, messages: wake.messages.filter(message => (fromSeat(message) ? concerns?.(message) ?? true : routeWake({ ...wake, messages: [message] }, seat, seats, "mentions").messages.length > 0)) };
   if (mode === "board") return { ...wake, messages: wake.messages.filter(message => mentions(message.content, { memberId: me?.member_id ?? "", name: seat.name }) || fromRunnerToAll(message) || (concerns?.(message) ?? false)) };
   return { ...wake, messages: wake.messages.filter(message => {
     if (mentions(message.content, { memberId: "", name: "all" })) return true;
@@ -842,6 +847,9 @@ export function roomRules(input: { seat: AgentSpec; seats: readonly AgentSpec[];
     ] : input.messageRouting === "mentions-only" ? [
       "A message wakes only the teammates it names with @name, using the exact names from the roster; @all wakes everyone. A message that names nobody wakes nobody: it stays on the board for whoever reads it. When someone else must act on what you say, name them, or nobody will.",
       "Do not run `sharednet wait` or `sharednet watch`: end your turn when waiting; the runner supplies messages addressed to you.",
+    ] : input.messageRouting === "own" ? [
+      modules.routing?.tell ?? "A rule of this team's own decides whom a message wakes. A message that does not wake you is still in the Room: read it with `sharednet read`.",
+      "Do not run `sharednet wait` or `sharednet watch`: end your turn when waiting; the runner supplies the messages that wake you.",
     ] : self
       ? ["Do not run `sharednet wait` or `sharednet watch`: when your turn ends, the runner brings you whatever is said next."]
       : ["Do not run `sharednet wait` or `sharednet watch`: when your turn ends, you are woken with whatever is said next."]),
@@ -872,7 +880,7 @@ export function moduleHelp(seat: string, names: readonly string[], modules: Harn
     ...(modules.taskBoard === "open" ? [TASK_BOARD_HELP] : []),
     ...topologyHelp(seat, names, modules.topology),
     ...(modules.recruit ? recruitHelp(modules.recruit, modules.recruitStart ?? names.length) : []),
-    ...(modules.messageSchema === "sbar" ? [SBAR_HELP] : []),
+    ...(modules.messageSchema === "sbar" ? [SBAR_HELP] : typeof modules.messageSchema === "object" && modules.messageSchema.tell ? [modules.messageSchema.tell] : []),
     ...(modules.probe ? [PROBE_HELP] : []),
     ...(modules.workspaces ? [workspacesRule(modules.workspaces)].filter((rule): rule is string => rule !== null) : []),
   ];
@@ -1581,7 +1589,7 @@ export async function runGoal(
       // For a tool of the goal's own: this seat is in a first turn apart, after others, and is to see what they found.
       ...(seat && comesAfter.has(seat.name) ? ["-e", "SHAREDNET_FIRST_TURN=relay"] : []),
       ...(seat && options.through !== undefined ? ["-e", `SHAREDNET_TURN_THROUGH=${options.through}`] : []),
-      ...(seat ? seatEnvironment(modules) : []),
+      ...(seat ? seatEnvironment(modules, seat.name, records) : []),
       ...(controls && input.taskGate ? ["-e", "SHAREDNET_TASK_GATE=1", "-e", `SHAREDNET_TASK_FILE=${controls.tasks}`, "-e", `SHAREDNET_TASK_AUDIT=${join(controls.root, "shell-blocks.tsv")}`, "-e", "SHAREDNET_TASK_PROFILE=/etc/profile.d/sharednet-task.sh"] : []),
       // Isolated, a seat holds a placeholder where its harness wants a key, and its requests go to the gateway, which signs them.
       ...(seat?.driver === "claude-code" && plan.claudeAuth
@@ -1611,6 +1619,7 @@ export async function runGoal(
   // --workspaces own: git runs in a container of its own, as the seats' user, on main (/main), every copy (/seats) and the one it merges in (/workspace).
   const ownWorkspaces = modules.workspaces?.kind === "own" ? modules.workspaces : null;
   const say = (line: string) => log(`goal: ${line}\n`);
+  const ownRouting = modules.routing ? new OwnRouting(modules.routing, () => records, say) : null;
   const gitsContainer = mergesContainer(input.roomId);
   const seatWorkspaces = ownWorkspaces
     ? new SeatWorkspaces((script) => exec(null, ["sh", "-c", script], { container: gitsContainer }), { main: MAIN_DIR, seats: SEATS_DIR, merges: CONTAINER_WORKSPACE }, { mergeCheck: ownWorkspaces.mergeCheck, now: () => dependencies.now().getTime(), run: runName, outside, sleep, mark: checkMark, writing, say })
@@ -2267,7 +2276,13 @@ export async function runGoal(
             if (raw.wake_id) await exec(seat, ["sharednet", "ack", raw.wake_id, "--json"]);
             continue;
           }
-          wake = reachable(routeWake(raw, seat, records, messageRouting, boardView ? (message) => boardView.concerns(seat.name, message) : undefined), seat, records, modules.topology);
+          let concerns = boardView ? (message: WakeShape["messages"][number]) => boardView.concerns(seat.name, message) : undefined;
+          if (ownRouting) {
+            const mine = new Set<number>();
+            for (const message of raw.messages) if (records.some(({ name }) => name === message.sender?.name) && ((await ownRouting.wakes(message))?.includes(seat.name) ?? true)) mine.add(message.sequence);
+            concerns = (message) => mine.has(message.sequence);
+          }
+          wake = reachable(routeWake(raw, seat, records, messageRouting, concerns), seat, records, modules.topology);
           if (boardActsAreState) wake = withoutTaskActs(wake);
           if (rests(seat.name)) {
             const named = wake.messages.filter((message) => mentions(message.content, { memberId: seat.member_id ?? "", name: seat.name }));

@@ -3,6 +3,7 @@
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -10,6 +11,7 @@ import type { ApiClient } from "./api-client.ts";
 import { runCli } from "./cli.ts";
 import { containerName, parseAgents, runGoal, type DockerRunner, type GoalRunInput } from "./goal-run.ts";
 import { DEFAULT_MODULES } from "./modules/index.ts";
+import { openRouting } from "./modules/routing.ts";
 import { Team, isStaffing, nextName, parseRecruit, staffingOf } from "./modules/recruit.ts";
 
 /** A team that grows and shrinks while it works (`--recruit`): whole runs against a fake Docker and a fake Room that keeps what is said. */
@@ -80,6 +82,22 @@ async function run(agents: string[], turn: (turn: Turn) => Promise<void> | void,
   return { result, calls, prompts, said, removed, up, team: await lines("team.ndjson"), episode: JSON.parse(await readFile(join(out, "episode.json"), "utf8")) as Record<string, any>, of: (seat: string) => prompts.filter((one) => one.seat === seat).map(({ prompt }) => prompt) };
 }
 const until = async (is: () => boolean) => { for (let n = 0; !is() && n < 2_000; n += 1) await new Promise((resolve) => setTimeout(resolve, 1)); if (!is()) throw new Error("it never came"); };
+
+describe("goal run --message-routing ./file", () => {
+  it("wakes only whom a file of somebody's own names, and has the rule and every answer in the record", async () => {
+    const own = await openRouting("./questions.py", ["gemini-1", "gemini-2", "gemini-3"].map((name) => ({ name, model: null })), fileURLToPath(new URL("../../../examples/modules", import.meta.url)));
+    const { of, episode, calls } = await run(["gemini", "gemini", "gemini"], async ({ seat, n, say, so }) => {
+      if (seat === "gemini-1" && n === 1) { await until(() => so.prompts.length === 3); say("the parser is in"); await new Promise((resolve) => setTimeout(resolve, 60)); say("@gemini-2 look at a.py"); }
+      if (seat === "gemini-2" && n === 2) say("DONE");
+    }, { most: null, prepare: { messageRouting: "own", modules: { ...DEFAULT_MODULES, routing: own } } });
+    expect(of("gemini-1")[0]).toContain("Any other message wakes nobody");
+    expect(of("gemini-2")).toHaveLength(2);
+    expect(of("gemini-2")[1]).toContain("look at a.py");
+    expect(of("gemini-3")).toHaveLength(1);
+    expect(episode).toMatchObject({ message_routing: "own", modules: { activation: { program: "./questions.py" } } });
+    expect(calls.length).toBeGreaterThan(0);
+  });
+});
 
 describe("goal run --recruit", () => {
   it("starts the agent that was asked for on the message that asked, and that agent may ask for the next", async () => {

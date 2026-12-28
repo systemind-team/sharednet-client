@@ -131,23 +131,39 @@ These are our readings of the two papers. Each recipe says what differs from the
 
 ### Write your own
 
-Some modules take a script of yours, in any language. This one lets each agent hear only the one before it:
+A module of yours is used like one of ours. Give the same flag a file in place of a name:
+
+```diff
+-   --message-routing mentions-only \
++   --message-routing ./questions.py \
+```
 
 ```python
-# ring.py: who hears whom
+# questions.py: a post wakes those it names, and a question wakes everybody
 import json, sys
 
-names = [agent["name"] for agent in json.load(sys.stdin)]
-print(json.dumps({name: [names[(i + 1) % len(names)]] for i, name in enumerate(names)}))
+asked = json.load(sys.stdin)
+names = [agent["name"] for agent in asked["team"]]
+
+if "message" in asked:
+    text = asked["message"]["text"]
+    named = [name for name in names if f"@{name}" in text]
+    print(json.dumps({"wake": named or (names if "?" in text else [])}))
+else:
+    print(json.dumps({"tell": "A post wakes those it names. A question wakes everybody."}))
 ```
 
-```sh
-sharednet goal topology ./ring.py --agents 4        # look at it first; no agent starts
-sharednet goal run TASK.md --topology ./ring.py ...
-```
+SharedNet asks the file once before the run, and tells the agents what it says. Then it asks about every post. The file can be
+in any language, and these three work the same way:
 
-Every option has a page with what it does, its code and its tests. Yours can be the next:
-[write a module](CONTRIBUTING.md#write-a-module).
+| Flag | Your file decides | Example |
+| --- | --- | --- |
+| `--topology ./tree.py` | who hears whom | [tree.py](examples/modules/tree.py) |
+| `--message-routing ./questions.py` | whom a post wakes | [questions.py](examples/modules/questions.py) |
+| `--message-schema ./evidence.py` | what a post has to say | [evidence.py](examples/modules/evidence.py) |
+
+[How to write one, and share it](CONTRIBUTING.md#write-a-module). Every option has a page with what it does, its code and its
+tests:
 
 | Module | Decides | Options |
 | --- | --- | --- |

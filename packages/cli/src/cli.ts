@@ -18,7 +18,9 @@ import { assertGoalRunHarnessAgentCount, getHarnessModeSpec, resolveGoalRunHarne
 import { parseDuration } from "./triggers.ts";
 import { isDefaultModules, type HarnessModules } from "./modules/index.ts";
 import { parseProbe } from "./modules/information.ts";
-import { parseMessageSchema } from "./modules/protocol.ts";
+import { isOwn } from "./modules/own.ts";
+import { openMessageSchema, parseMessageSchema } from "./modules/protocol.ts";
+import { openRouting } from "./modules/routing.ts";
 import { parseActivityView, parseTaskBoard, parseTaskJudge } from "./modules/state.ts";
 import { parseWorkspaces } from "./modules/workspaces.ts";
 import { agentsReach, shellIn, workspaceFits } from "./modules/workspace-fits.ts";
@@ -788,8 +790,9 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   }
   const harnessMode = namedMode === undefined ? undefined : resolveGoalRunHarnessMode(namedMode);
   const type = harnessMode ? "board" : requestedType;
-  const manualMessageRouting = option(parsed, "message-routing") as MessageRouting | undefined;
-  if (manualMessageRouting !== undefined && !["broadcast", "mentions", "mentions-only", "board"].includes(manualMessageRouting)) throw localError("invalid_arguments", "--message-routing must be broadcast, mentions, mentions-only or board.");
+  const givenRouting = option(parsed, "message-routing"), givenSchema = option(parsed, "message-schema");
+  const manualMessageRouting = (isOwn(givenRouting) ? "own" : givenRouting) as MessageRouting | undefined;
+  if (givenRouting !== undefined && !isOwn(givenRouting) && !["broadcast", "mentions", "mentions-only", "board"].includes(givenRouting)) throw localError("invalid_arguments", "--message-routing must be broadcast, mentions, mentions-only or board, or a file of your own, given by its path, as in ./route.py.");
   const mentionGate = harnessMode?.profile.mention_gate ?? (parsed.options.get("mention-gate") === true);
   const taskGate = harnessMode?.profile.task_gate ?? (parsed.options.get("task-gate") === true);
   const messageRouting = harnessMode?.profile.message_routing ?? manualMessageRouting;
@@ -803,14 +806,15 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
     roster: parseRoster(option(parsed, "roster")),
     taskBoard: parseTaskBoard(option(parsed, "task-board")),
     topology: parseTopology(option(parsed, "topology")),
-    messageSchema: parseMessageSchema(option(parsed, "message-schema")),
+    // A file of somebody's own is opened below, once the team is known.
+    messageSchema: isOwn(givenSchema) ? "free" : parseMessageSchema(givenSchema),
     probe: parseProbe(option(parsed, "probe"), parsed.options.has("probe-every") ? parseDuration(option(parsed, "probe-every"), "--probe-every") : undefined),
     workspaces: parseWorkspaces(option(parsed, "workspaces"), option(parsed, "merge-check"), option(parsed, "hand-in-check"), option(parsed, "merge-on")),
   };
-  if (!isDefaultModules(modules) && namedMode !== undefined) {
+  if ((!isDefaultModules(modules) || isOwn(givenSchema)) && namedMode !== undefined) {
     throw localError("invalid_arguments", "--harness-mode fixes a frozen treatment; the module options are not part of one yet.");
   }
-  if (!isDefaultModules(modules) && type === "compiled") {
+  if ((!isDefaultModules(modules) || isOwn(givenSchema)) && type === "compiled") {
     throw localError("invalid_arguments", "The module options are for plain board Rooms.");
   }
   // The board view keeps the open board; board routing routes by it.
@@ -819,7 +823,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   if (parsed.positionals.length !== 1) {
     throw localError(
       "invalid_arguments",
-      "Usage: sharednet goal run <goal file> [--local] [--type board|compiled] --agent codex[:model][=<seat name>] [--agent claude-code|gemini[:model][=<seat name>]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--active-turns <n>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--first-turn room|alone|relay] [--said-by any|all [--claims standing|literal]] [--seats guests|own] [--reasoning-effort none|minimal|low|medium|high|xhigh|max] [--claude-effort low|medium|high|xhigh|max] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--recruit <most members in all>] [--activity-view[=runner|board]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--workspaces shared|own [--merge-check <command>] [--hand-in-check <command>] [--merge-on turn|commit]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
+      "Usage: sharednet goal run <goal file> [--local] [--type board|compiled] --agent codex[:model][=<seat name>] [--agent claude-code|gemini[:model][=<seat name>]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--active-turns <n>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--first-turn room|alone|relay] [--said-by any|all [--claims standing|literal]] [--seats guests|own] [--reasoning-effort none|minimal|low|medium|high|xhigh|max] [--claude-effort low|medium|high|xhigh|max] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board|./<file>] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--recruit <most members in all>] [--activity-view[=runner|board]] [--topology all|islands:<K>|./<file>] [--message-schema free|sbar|./<file>] [--probe <command> [--probe-every 5m]] [--workspaces shared|own [--merge-check <command>] [--hand-in-check <command>] [--merge-on turn|commit]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
     );
   }
   const agents = parseAgents(parsed.repeated.get("agent") ?? []);
@@ -832,7 +836,10 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
     if (fixed.length) throw localError("invalid_arguments", `--recruit does not go with ${fixed.map((name) => `--${name}`).join(", ")} yet.`);
     Object.assign(modules, { recruit, recruitStart: agents.length });
   }
+  // Files of somebody's own answer before the Room opens: a mistake in one costs no model call.
   modules.topology = await drawTopology(modules.topology, agents, dependencies.cwd);
+  if (isOwn(givenSchema)) modules.messageSchema = await openMessageSchema(givenSchema, agents, dependencies.cwd);
+  if (isOwn(givenRouting)) modules.routing = await openRouting(givenRouting, agents, dependencies.cwd);
   // Claude Code tools kept from the Claude Code seats; Codex has no such list, so a run without a Claude Code seat refuses it.
   const disallowedTools = parseDisallowedTools(option(parsed, "disallow-tools"));
   if (disallowedTools.length > 0 && !agents.some((agent) => agent.driver === "claude-code")) {

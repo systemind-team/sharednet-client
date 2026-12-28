@@ -1,33 +1,32 @@
 # Contributing
 
-SharedNet is an open framework, and its modules are meant to come from many people. There are four ways to add to it, from the
-smallest to the largest:
+SharedNet is an open framework, and its parts are meant to come from many people. There are two things to make:
 
-| You have | What to do | Code? |
-| --- | --- | --- |
-| a set of options that worked, or did not | [share a recipe](#share-a-recipe) | no |
-| a rule of your own, such as who hears whom | [write a script](#write-a-script) that SharedNet runs | a small file, in any language |
-| a new way for a team to work | [write a module](#write-a-module) | TypeScript, inside SharedNet |
-| a bug, or a sentence that is wrong | open an issue or a pull request | |
+- A **module** is one decision about a team, such as whom a post wakes. You use it with one flag.
+- A **recipe** is a set of modules that goes well together, with what you saw when you ran it.
+
+For a bug, or a sentence that is wrong, open an issue or a pull request.
 
 ## Share a recipe
 
 Fill in [the form](https://github.com/systemind-team/sharednet-client/issues/new?template=recipe.yml), or add a page to
 [docs/recipes](docs/recipes/README.md#share-yours). What did not work is as welcome as what did.
 
-## Write a script
-
-A script is a small file that SharedNet runs during a goal, to decide one thing: who hears whom, or whether the work is good
-enough. Five options take one, and [the table](docs/modules/README.md#write-your-own) says what each is given and what it answers. You need no change to SharedNet to use one. To give it to others:
-
-1. Put it in `examples/`, such as [`examples/topologies/tree.py`](examples/topologies/tree.py). It should need nothing but its language's standard library.
-2. Say in a comment at the top what it does and when a team needs it.
-3. Link it from the page of its option.
-
 ## Write a module
 
-Start with [an issue](https://github.com/systemind-team/sharednet-client/issues/new?template=module.yml) if you are not sure
-where it belongs. Then:
+1. **Write the file.** Copy one of [examples/modules](examples/modules) and change it. It can be in any language, and
+   [Write your own](docs/modules/README.md#write-your-own) says what it is asked and what it answers.
+2. **Use it** in place of a built-in name, as in `--message-routing ./mine.py`. You need nothing else for your own runs.
+3. **Share it.** Open a pull request that adds the file to `examples/modules/`, with a comment at the top that says what it does and
+   when a team needs it. Link it from the page of its option.
+
+A file in `examples/modules/` should need nothing but its language's standard library.
+
+### When a file is not enough
+
+Some modules change how the runner works, such as `--recruit` or `--workspaces own`. They are part of SharedNet's code. Start with
+[an issue](https://github.com/systemind-team/sharednet-client/issues/new?template=module.yml) if you are not sure where yours
+belongs. Then:
 
 **1. Set up.** You need Node 22.18 or newer and pnpm. Docker is needed only for real runs.
 
@@ -61,7 +60,7 @@ your page in the index.
 
 ### What we look for
 
-- **Off means unchanged.** Without your flag, a run is what it was before. `goal-run-unchanged.test.ts` compares.
+- **Off means unchanged.** Without your module, a run is what it was before. `goal-run-unchanged.test.ts` compares.
 - **One decision.** A module answers one question. Two ideas are two modules, and a recipe puts them together.
 - **It says no clearly.** A combination that cannot work is refused before an agent starts, in one sentence.
 - **It leaves a record.** Somebody who reads the run later can see that it was on, and what it did.

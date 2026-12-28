@@ -6,7 +6,7 @@ has the same head: a name, one line on what it changes, its flags, the default, 
 
 - **To use one**, add its flag to `sharednet goal run` and leave the rest. Without options you get the defaults.
 - **To put several together**, start from a [recipe](#recipes).
-- **To make one**, see [Write your own](#write-your-own). Often a small program is enough.
+- **To make one**, see [Write your own](#write-your-own). Often one small file is enough.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../assets/sharednet-modules-dark.svg">
@@ -44,7 +44,7 @@ A number such as (0.1.19) is the first version that has the option.
 | --- | --- | --- | --- |
 | [disallow-tools](activation/disallow-tools.md) | Keeps named tools from the Claude Code agents. | `--disallow-tools` | [goal-run.ts](../../packages/cli/src/goal-run.ts) |
 | [loop](activation/loop.md) | Each agent goes on by itself after a rest, so nobody has to be woken. | `--loop` `--rest` | [goal-run.ts](../../packages/cli/src/goal-run.ts) |
-| [message-routing](activation/message-routing.md) | Whom a post wakes. | `--message-routing` | [board-controls.ts](../../packages/cli/src/board-controls.ts), [board-view.ts](../../packages/cli/src/modules/board-view.ts) |
+| [message-routing](activation/message-routing.md) | Whom a post wakes, by a built-in rule or a file of yours. | `--message-routing` | [board-controls.ts](../../packages/cli/src/board-controls.ts), [board-view.ts](../../packages/cli/src/modules/board-view.ts), [routing.ts](../../packages/cli/src/modules/routing.ts) |
 | [turns](activation/turns.md) | How long a turn may run, how many run at once, and what an agent is asked to do with one. | `--turn-limit` `--active-turns` `--turn-policy` | [goal-run.ts](../../packages/cli/src/goal-run.ts), [turn-slots.ts](../../packages/cli/src/turn-slots.ts) |
 
 ### Delivery: what does an agent read when it wakes?
@@ -53,14 +53,14 @@ A number such as (0.1.19) is the first version that has the option.
 | --- | --- | --- | --- |
 | [activity-view](delivery/activity-view.md) | Each turn starts with what the others are doing, as the runner saw it. | `--activity-view` | [state.ts](../../packages/cli/src/modules/state.ts), [runner-view.ts](../../packages/cli/src/modules/runner-view.ts), [board-view.ts](../../packages/cli/src/modules/board-view.ts), [board-news.ts](../../packages/cli/src/modules/board-news.ts) |
 | [mention-gate](delivery/mention-gate.md) | An agent reads the posts addressed to it before it can post. | `--mention-gate` | [board-controls.ts](../../packages/cli/src/board-controls.ts) |
-| [topology](delivery/topology.md) | Who hears whom: islands, or any graph that a small program of yours draws. | `--topology` | [topology.ts](../../packages/cli/src/modules/topology.ts) |
+| [topology](delivery/topology.md) | Who hears whom: islands, or any graph that a file of yours draws. | `--topology` | [topology.ts](../../packages/cli/src/modules/topology.ts), [own.ts](../../packages/cli/src/modules/own.ts) |
 
 ### Board: what is a post, and what may an agent post?
 
 | Page | What it changes | Flags | Code |
 | --- | --- | --- | --- |
 | [compiled](board/compiled.md) | A Room in which every message is a typed act of a work protocol. | `--type` | [compiled.ts](../../packages/cli/src/compiled.ts), [protocol](../../packages/cli/src/protocol/) |
-| [message-schema](board/message-schema.md) | A handoff to a teammate has to say what is needed, in four parts. | `--message-schema` | [protocol.ts](../../packages/cli/src/modules/protocol.ts) |
+| [message-schema](board/message-schema.md) | What a post has to say: a handoff in four parts, or a form of yours. | `--message-schema` | [protocol.ts](../../packages/cli/src/modules/protocol.ts) |
 | [task-board](board/task-board.md) | A list of work in the Room that agents fill, take from and give back to. | `--task-board` | [state.ts](../../packages/cli/src/modules/state.ts), [board-controls.ts](../../packages/cli/src/board-controls.ts) |
 | [task-gate](board/task-gate.md) | An agent has to claim a task before it can work. | `--task-gate` | [task-guard.ts](../../packages/cli/src/task-guard.ts), [board-controls.ts](../../packages/cli/src/board-controls.ts) |
 | [task-judge](board/task-judge.md) | A claim that repeats a teammate's is refused before it is posted. | `--task-judge` | [state.ts](../../packages/cli/src/modules/state.ts) |
@@ -97,25 +97,29 @@ with what they saw: teams in the [style of Agensh](../recipes/agensh.md) and [of
 
 ## Write your own
 
-**With a script of yours.** Five options take a command, in any language. You change nothing in SharedNet:
+A module of yours is used like a built-in one. These options take a name, or the path of a file:
 
-| Option | Your script | It is given | It answers with |
+| Option | Your file decides | It answers with | Example |
 | --- | --- | --- | --- |
-| [`--topology ./mine.py`](delivery/topology.md) | draws who hears whom | the team, as JSON | whom each agent reaches, as JSON |
-| [`--probe '<command>'`](team/probe.md) | looks at the work on a clock | the workspace | text for everybody, or nothing |
-| [`--until 'check: <command>'`](stop/until.md) | decides whether the goal is met | the workspace | exit code 0, or why not |
-| [`--merge-check '<command>'`](workspace/own.md) | decides whether a turn's work goes in | the merged work | exit code 0, or why not |
-| [`--hand-in-check '<command>'`](workspace/own.md) | does so once, for the whole result | the merged work | exit code 0, or why not |
+| [`--topology ./tree.py`](delivery/topology.md#your-own) | who hears whom | `{"reaches": {"codex-1": ["codex-2"], …}}` | [tree.py](../../examples/modules/tree.py) |
+| [`--message-routing ./questions.py`](activation/message-routing.md#your-own) | whom a post wakes | `{"wake": ["codex-2"]}` | [questions.py](../../examples/modules/questions.py) |
+| [`--message-schema ./evidence.py`](board/message-schema.md#your-own) | what a post has to say | `{}`, or `{"refuse": "why"}` | [evidence.py](../../examples/modules/evidence.py) |
 
-**With a new option.** For what a command cannot do, such as what an agent is told or when it is woken:
+One rule holds for all three. The file is in any language. It reads one question from standard input and prints one answer, both
+JSON:
 
-1. Choose the module whose question it answers. If it touches two, choose the one it is for, and say so on its page.
-2. Copy [TEMPLATE.md](TEMPLATE.md) to `docs/modules/<module>/<name>.md`. Write the page first: it is what others will read.
-3. Put the code in one file, `packages/cli/src/modules/<name>.ts`. Give it a slot in
-   [`modules/index.ts`](../../packages/cli/src/modules/index.ts) and its flag in `goal run`.
-4. Without your flag, a run stays exactly as it was. `goal-run-unchanged.test.ts` checks that.
-5. Test it with whole runs against a fake Docker, as
-   [`goal-run-recruit.test.ts`](../../packages/cli/src/goal-run-recruit.test.ts) does.
-6. Run `node scripts/module-docs.mjs`. It adds your page to this index, and says which flag has no page.
+1. **Before the Room opens** it is asked with the team: `{"team": [{"name": "codex-1", "model": "gpt-6-luna"}, …]}`. What it
+   answers under `tell` goes into every agent's first prompt. A topology answers here, and is not asked again.
+2. **About every post** it is asked with the post: `{"team": […], "message": {"from": "codex-1", "text": "…"}}`.
+
+What follows a colon, as in `./tree.py:3`, is the file's first argument. A mistake in the file stops the run before an agent starts.
+`episode.json` records its hash and what it told the agents. The file gets none of your keys, but it is a program: read one that you
+got from somebody else before you run it.
+
+What judges the work takes any command: [`--until 'check: …'`](stop/until.md), [`--merge-check` and
+`--hand-in-check`](workspace/own.md), and [`--probe`](team/probe.md).
+
+Start, Team, Board and Workspace have no file of their own yet. A new way there is
+[written in SharedNet's code](../../CONTRIBUTING.md#when-a-file-is-not-enough).
 
 The whole way to a pull request is in [Contributing](../../CONTRIBUTING.md#write-a-module). An experiment changes one module at a time. [Using SharedNet for research](../research.md) says what a run records.
