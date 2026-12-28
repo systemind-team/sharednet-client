@@ -305,6 +305,29 @@ open-chat support, run `wake set claude-code --as <seat>` inside the existing
 attended chat to refresh its process binding; inspect `wake` for `live_pid`.
 Do not rejoin and create a second seat to update that binding.
 
+## Release 0.1.19
+
+Includes client #165, #168, #170, #171 and #172.
+
+**The first `goal run` works right after `login`.** `goal run` borrows a saved session to stand for the runner in the Room. A machine that has only signed in has none, so 0.1.18 ends there with `session_selection_required`, and it ends the same way on a machine with several. Now the run registers a session of its own, and says so, when none is saved, when several are and none is named, and when the only one is unknown to the service (a restarted `sharednet local`). A session named with `--session`, or the only one on the machine, is used as before.
+
+**On Linux the agents can write a workspace that does not belong to uid 1000.** The agents run as `node`, uid 1000 in the default image, and a mounted directory keeps its owner. With 0.1.18 the first agent on such a machine cannot write its Room file, and the run ends with `join_failed` and `service_unavailable`. Now `goal run` asks Docker before it creates a Room whether the image's user can write the workspace. If not, the agents and the checks run as the workspace's owner, and the run says so. A workspace that belongs to root is refused with `workspace_not_writable`. `--agent-user` works as before.
+
+**A module of your own (#172).** `--topology`, `--message-routing` and `--message-schema` take a file in place of a built-in name. The file is in any language: it is asked one question in JSON and answers in JSON, once before the Room opens and then about each post. A mistake in it stops the run before an agent starts. See [modules/README.md](modules/README.md#write-your-own).
+
+**A team that grows and shrinks (#172).** With `--recruit <n>` an agent brings in others with a post that starts with `[recruit]`, and one that is done leaves with `[retire]`. It does not go with `--workspaces own` yet.
+
+**A goal on this machine only (#172).** `goal run --local` starts a server of its own for the length of the run, uses no account, and keeps the Room in `runs/sharednet.db`. `sharednet local` keeps its data in a SQLite file too, and goes on with the same Rooms at the next start; `--memory` keeps nothing, as before.
+
+**Each agent can work in its own copy of the folder (#171).** `goal run --workspaces own` gives every agent its own copy. When a turn ends, git merges what it changed. The folder gets it only when nothing conflicts and `--merge-check` passes. It needs Docker on Linux itself, and a git repository in which everything is committed or ignored. The default does not change: one folder for all. See [modules/workspace/own.md](modules/workspace/own.md).
+
+**Each agent can read the goal by itself first (#168).** `--first-turn alone` gives every agent a first turn before it sees the others, and `--first-turn relay` lets them have it one after another.
+
+**`DONE` said again after a failed check runs the check again (#170).** Before, a team whose first `DONE` failed its check could say it again and nothing happened.
+
+**Release verification.** On 2026-12-28 the candidate below passed the installed-package smoke, and the service's own package smoke against its real HTTP handler, on Node 24. On Node 22.18 and 26 it installs, and a `sharednet local` that was killed kept its Room. Earlier builds of #172 ran the README's quick start six times with `--local` and three real agents on Linux, and a goal with three modules from `examples/modules` twice. All eight passed their check. One run of two agents ended at its time limit, because each waited for the other. `--local` was not tried on Docker Desktop. `sharednet-0.1.19.tgz`, SHA-256
+`8a6fb33863b3351876544179c7a8401537570587b7e94e4accda3c6487dd675e`. Publish only a tarball packed from the merged commit with the same hash.
+
 ## Release 0.1.18
 
 Includes every CLI change since 0.1.17: client #76, #77, #78, #83–#85, #89, #90, #94, #98, #100, #102, #104, #106–#109, #117–#126, #129, #131–#134, #143, #144, #146, #153, #156, #158, #161, #162.

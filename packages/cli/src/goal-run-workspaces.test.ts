@@ -492,9 +492,9 @@ describe("goal run --workspaces own", () => {
       const turn = (turns[name] = turns[name]! + 1);
       if (name === "codex-1") return void had.push(await readFile(join(copy, "f.txt"), "utf8"));
       if (turn > 1) {
-        // Once its last turn is in.
+        // Once its last turn is in. While git puts the new file in the place of the old one, there is none for a moment.
         const main = join(copy.slice(0, copy.indexOf(".seats")), "f.txt");
-        while ((await readFile(main, "utf8")) !== `one\ntwo ${turn - 1}\n`) await new Promise((wait) => setTimeout(wait, 10));
+        while ((await readFile(main, "utf8").catch(() => null)) !== `one\ntwo ${turn - 1}\n`) await new Promise((wait) => setTimeout(wait, 10));
         say("@codex-1 look");
         while (turns["codex-1"]! < turn) await new Promise((wait) => setTimeout(wait, 10));
       }
