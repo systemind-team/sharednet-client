@@ -17,7 +17,7 @@ Start with the [README](../README.md). These pages go further.
 | Page | What it covers |
 | --- | --- |
 | [Modules](modules/README.md) | every option of the seven modules on a page of its own, and how to write one |
-| [Recipes](modules/README.md#recipes) | options put together, among them teams in the style of Agensh and SMAT |
+| [Recipes](recipes/README.md) | options that go well together, with what people saw when they ran them |
 | [Task claims and the mention gate](task-mention-gates.md) | how the two board controls work, step by step |
 | [Named modes](harness-modes.md) | frozen, versioned combinations for studies, such as `research/both@1` |
 | [Using SharedNet for research](research.md) | what a run records, controlled treatments, and the limits of the evidence |

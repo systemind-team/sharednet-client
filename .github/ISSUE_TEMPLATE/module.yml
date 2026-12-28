@@ -1,0 +1,31 @@
+name: Propose a module or an option
+description: A decision about the team that SharedNet cannot make yet.
+title: "Module: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What goes wrong in a team today?
+      description: A case that you saw is best.
+    validations:
+      required: true
+  - type: textarea
+    id: change
+    attributes:
+      label: What should be different?
+      description: What an agent is told, what wakes it, what it reads, or where its work lands.
+    validations:
+      required: true
+  - type: dropdown
+    id: module
+    attributes:
+      label: Which question does it answer?
+      options: ["Team: who is on it", "Start: how the goal reaches it", "Activation: what wakes an agent", "Delivery: what it then reads", "Board: what a post can be", "Stop: when the run ends", "Workspace: where work lands", "I am not sure"]
+    validations:
+      required: true
+  - type: dropdown
+    id: build
+    attributes:
+      label: Would you like to write it?
+      options: ["Yes", "Yes, with some help", "No, it is an idea"]

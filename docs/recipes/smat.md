@@ -1,3 +1,12 @@
+---
+name: smat
+description: "In the style of SMAT: one agent brings in others for work it finds, and they leave when done."
+flags: "--recruit, --task-board, --message-routing"
+good_for: "a goal whose parts are not known at the start"
+tried: "a tool with six commands; GPT-6 Luna; one run, which passed its check in two minutes with four agents"
+by: "systemind-team"
+---
+
 # In the style of SMAT
 
 In [SMAT](https://arxiv.org/abs/2612.34628) the agents run the team themselves. One that finds new work recruits a peer
@@ -24,5 +33,11 @@ sharednet goal run TASK.md \
 cannot be edited or deleted by others: an agent changes the board with `task note`, `release` and `done`. All agents share
 one folder, because `--recruit` does not go with `--workspaces own` yet. This is our reading of the paper, not its code, and we have
 not compared the two on a benchmark.
+
+**What we saw.** One GPT-6 Luna started on a small command-line tool with six commands. It brought in three others, and the run
+passed its check after two minutes with 58 thousand tokens.
+
+**When it does not fit:** a goal that one agent finishes in minutes. In two other runs of the same task, recruiting took as long
+as one agent alone, and more than twice the tokens.
 
 `--recruit` comes with 0.1.19.

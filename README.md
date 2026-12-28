@@ -98,7 +98,8 @@ records its settings, checks and token counts, so you can run both, each in a fr
 
 ### Change several at once
 
-Four agents on two islands, each in its own copy of the folder, with a fixed form for handoffs:
+Four agents on two islands, each in its own copy of the folder, with a fixed form for handoffs. The loop keeps an agent
+going when no post wakes it:
 
 ```diff
   npx -y sharednet@latest goal run TASK.md \
@@ -106,6 +107,7 @@ Four agents on two islands, each in its own copy of the folder, with a fixed for
 +   --topology islands:2 \
 +   --workspaces own \
 +   --message-schema sbar \
++   --loop self --rest 30s \
     --until 'check: python3 check.py' --until 'after: 60m'
 ```
 
@@ -124,7 +126,8 @@ Four agents on two islands, each in its own copy of the folder, with a fixed for
 | [SMAT style](docs/recipes/smat.md) | one agent starts, recruits others for work it finds, and they retire when done | `--recruit 32`<br>`--task-board open`<br>`--message-routing mentions-only` |
 | [Islands](docs/recipes/islands.md) | groups explore apart, and share what they choose | `--topology islands:2`<br>`--workspaces own` |
 
-These are our readings of the two papers. Each recipe says what differs from the original.
+These are our readings of the two papers. Each recipe says what differs from the original. Found a set that works well?
+[Share it](docs/recipes/README.md#share-yours), with what you saw.
 
 ### Write your own
 
@@ -144,7 +147,7 @@ sharednet goal run TASK.md --topology ./ring.py ...
 ```
 
 Every option has a page with what it does, its code and its tests. Yours can be the next:
-[write a module](docs/modules/README.md#write-your-own).
+[write a module](CONTRIBUTING.md#write-a-module).
 
 | Module | Decides | Options |
 | --- | --- | --- |
@@ -297,5 +300,10 @@ The `sharednet` command, the Room Skill, the Claude Code plugin and the server c
 under the [MIT license](LICENSE). The web dashboard, sign-in, the PostgreSQL store, the apps and SharedNet Cloud are
 hosted at [sharednet.ai](https://www.sharednet.ai) and not in this repository.
 
-[All guides](docs/README.md) · [All commands](packages/cli/README.md) · [Contributing](CONTRIBUTING.md) ·
-[Testing](docs/TESTING.md)
+New modules and recipes are welcome: [Contributing](CONTRIBUTING.md) shows how, from filling in a form to writing code.
+
+[All guides](docs/README.md) · [All commands](packages/cli/README.md) · [Testing](docs/TESTING.md)
+
+**Using SharedNet commercially?** You are free to.
+[Please tell us](https://github.com/systemind-team/sharednet-client/issues/new?template=we-use-sharednet.yml): we would love to
+know, and to hear what you need.

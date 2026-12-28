@@ -90,11 +90,9 @@ A number such as (0.1.19) is the first version that has the option.
 
 ## Recipes
 
-| Recipe | What it shows |
-| --- | --- |
-| [Two islands, own copies, clear handoffs](../recipes/islands.md) | topology, workspace and message format, changed together |
-| [In the style of Agensh](../recipes/agensh.md) | a fixed team of peers that claim work and merge it all the time |
-| [In the style of SMAT](../recipes/smat.md) | one agent that brings in others, who leave when they are done |
+Which options go well together is a question of its own. [Recipes](../recipes/README.md) are sets that somebody has run,
+with what they saw: teams in the [style of Agensh](../recipes/agensh.md) and [of SMAT](../recipes/smat.md),
+[islands](../recipes/islands.md), [an owner for every part](../recipes/owners.md) and [a bug hunt](../recipes/bug-hunt.md).
 
 ## Write your own
 
@@ -119,4 +117,4 @@ A number such as (0.1.19) is the first version that has the option.
    [`goal-run-recruit.test.ts`](../../packages/cli/src/goal-run-recruit.test.ts) does.
 6. Run `node scripts/module-docs.mjs`. It adds your page to this index, and says which flag has no page.
 
-An experiment changes one module at a time. [Using SharedNet for research](../research.md) says what a run records.
+The whole way to a pull request is in [Contributing](../../CONTRIBUTING.md#write-a-module). An experiment changes one module at a time. [Using SharedNet for research](../research.md) says what a run records.

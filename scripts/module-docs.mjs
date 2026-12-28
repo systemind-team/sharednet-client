@@ -1,7 +1,7 @@
 /**
- * The index of docs/modules is made from the head of each page, so that a page is all there is to write.
+ * The indexes of docs/modules and docs/recipes are made from the head of each page, so that a page is all there is to write.
  *
- *   node scripts/module-docs.mjs           writes the index
+ *   node scripts/module-docs.mjs           writes both
  *   node scripts/module-docs.mjs --check   says what is wrong and exits 1
  */
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const ROOT = new URL("../", import.meta.url);
 const PAGES = new URL("docs/modules/", ROOT);
-const INDEX = new URL("README.md", PAGES);
+const RECIPES = new URL("docs/recipes/", ROOT);
 const [START, END] = ["<!-- index: made by scripts/module-docs.mjs -->", "<!-- end of index -->"];
 
 /** The seven modules in the order of a run, each with the decision it is, and what every run has. */
@@ -24,6 +24,7 @@ export const MODULES = {
   core: "What does every run have?",
 };
 const FIELDS = ["name", "module", "description", "flags", "default", "code", "tests"];
+const RECIPE_FIELDS = ["name", "description", "flags", "good_for", "tried", "by"];
 
 export function readHead(text) {
   const head = /^---\n(.*?)\n---\n/su.exec(text)?.[1] ?? "";
@@ -52,6 +53,22 @@ export function makeIndex(pages) {
   }).join("\n\n");
 }
 
+export function readRecipes() {
+  return readdirSync(RECIPES).filter((file) => file.endsWith(".md") && !["README.md", "TEMPLATE.md"].includes(file)).sort().map((file) => ({ path: file, head: readHead(readFileSync(new URL(file, RECIPES), "utf8")) }));
+}
+
+export function makeRecipeIndex(recipes) {
+  return ["| Recipe | How the team works | Good for | Tried on | By |", "| --- | --- | --- | --- | --- |", ...recipes.map(({ path, head }) => `| [${head.name}](${path}) | ${head.description} | ${head.good_for} | ${head.tried} | ${head.by} |`)].join("\n");
+}
+
+export function recipeProblems(recipes, flags) {
+  return recipes.flatMap(({ path, head }) => [
+    ...RECIPE_FIELDS.filter((field) => !head[field]).map((field) => `recipes/${path}: its head has no ${field}`),
+    ...(`${head.name}.md` === path ? [] : [`recipes/${path}: its head names ${head.name}`]),
+    ...list(head.flags).filter((flag) => !flags.includes(flag)).map((flag) => `recipes/${path}: goal run has no ${flag}`),
+  ]);
+}
+
 /** Every option that `goal run` takes, as its own code lists them. */
 export function goalRunFlags() {
   const source = readFileSync(new URL("packages/cli/src/cli.ts", ROOT), "utf8");
@@ -77,18 +94,21 @@ export function problems(pages, flags, exists = (file) => existsSync(new URL(fil
 }
 
 /** The index file with its table made anew. */
-export function indexed(text, pages) {
+export function indexed(text, index) {
   const from = text.indexOf(START), to = text.indexOf(END);
-  if (from === -1 || to < from) throw new Error(`docs/modules/README.md has lost its marks: ${START} and ${END}`);
-  return `${text.slice(0, from + START.length)}\n\n${makeIndex(pages)}\n\n${text.slice(to)}`;
+  if (from === -1 || to < from) throw new Error(`an index has lost its marks: ${START} and ${END}`);
+  return `${text.slice(0, from + START.length)}\n\n${index}\n\n${text.slice(to)}`;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const pages = readPages(), text = readFileSync(INDEX, "utf8"), next = indexed(text, pages);
-  const found = problems(pages, goalRunFlags());
-  if (process.argv.includes("--check")) { if (next !== text) found.push("docs/modules/README.md is not up to date: run node scripts/module-docs.mjs"); }
-  else writeFileSync(fileURLToPath(INDEX), next);
+  const pages = readPages(), recipes = readRecipes(), flags = goalRunFlags();
+  const found = [...problems(pages, flags), ...recipeProblems(recipes, flags)];
+  for (const [folder, index] of [[PAGES, makeIndex(pages)], [RECIPES, makeRecipeIndex(recipes)]]) {
+    const file = fileURLToPath(new URL("README.md", folder)), text = readFileSync(file, "utf8"), next = indexed(text, index);
+    if (!process.argv.includes("--check")) writeFileSync(file, next);
+    else if (next !== text) found.push(`${file} is not up to date: run node scripts/module-docs.mjs`);
+  }
   for (const line of found) console.error(line);
   if (found.length) process.exitCode = 1;
-  else console.log(`${pages.length} pages, every option of goal run on one of them.`);
+  else console.log(`${pages.length} pages, every option of goal run on one of them; ${recipes.length} recipes.`);
 }

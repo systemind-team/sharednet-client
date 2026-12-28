@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { goalRunFlags, indexed, problems, readHead, readPages } from "./module-docs.mjs";
+import { goalRunFlags, indexed, makeIndex, makeRecipeIndex, problems, readHead, readPages, readRecipes, recipeProblems } from "./module-docs.mjs";
 
 const docs = fileURLToPath(new URL("../docs", import.meta.url));
 
@@ -12,9 +12,16 @@ test("every option of goal run has one page, and every page names code and tests
   assert.deepEqual(problems(readPages(), goalRunFlags()), []);
 });
 
-test("the index is what the pages say", () => {
-  const text = readFileSync(join(docs, "modules/README.md"), "utf8");
-  assert.equal(indexed(text, readPages()), text, "run node scripts/module-docs.mjs");
+test("every recipe says what it is good for, where it was tried and by whom, and uses options that exist", () => {
+  assert.deepEqual(recipeProblems(readRecipes(), goalRunFlags()), []);
+  assert.deepEqual(recipeProblems([{ path: "a.md", head: { name: "b", description: "d", flags: "--gone", good_for: "g", by: "x" } }], []), ["recipes/a.md: its head has no tried", "recipes/a.md: its head names b", "recipes/a.md: goal run has no --gone"]);
+});
+
+test("both indexes are what the pages say", () => {
+  for (const [folder, index] of [["modules", makeIndex(readPages())], ["recipes", makeRecipeIndex(readRecipes())]]) {
+    const text = readFileSync(join(docs, folder, "README.md"), "utf8");
+    assert.equal(indexed(text, index), text, "run node scripts/module-docs.mjs");
+  }
 });
 
 test("a page without its head, with a flag that is gone, or with a flag of another page is said by name", () => {
@@ -31,7 +38,7 @@ test("links between the pages lead to a file and to a heading in it", () => {
   const files = readdirSync(docs, { recursive: true }).filter((file) => /^(modules|recipes)\/.*\.md$|^README\.md$|^local-server\.md$/u.test(file)).map((file) => join(docs, file));
   const slug = (title) => title.toLowerCase().replace(/[`*]/gu, "").replace(/[^\p{L}\p{N}\s_-]/gu, "").trim().replace(/\s/gu, "-");
   const lost = [];
-  for (const file of [...files, join(docs, "../README.md")]) {
+  for (const file of [...files, join(docs, "../README.md"), join(docs, "../CONTRIBUTING.md")]) {
     const text = readFileSync(file, "utf8").replace(/```.*?```/gsu, "");
     for (const [, target] of text.matchAll(/\]\(([^)\s]+)\)/gu)) {
       if (/^[a-z]+:/u.test(target)) continue;
