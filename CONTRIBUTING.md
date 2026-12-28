@@ -6,8 +6,8 @@ smallest to the largest:
 | You have | What to do | Code? |
 | --- | --- | --- |
 | a set of options that worked, or did not | [share a recipe](#share-a-recipe) | no |
-| a rule for who hears whom, a probe or a check | [write a program](#write-a-program) | a small file, in any language |
-| a new way for a team to work | [write a module](#write-a-module) | TypeScript, in one file |
+| a rule of your own, such as who hears whom | [write a script](#write-a-script) that SharedNet runs | a small file, in any language |
+| a new way for a team to work | [write a module](#write-a-module) | TypeScript, inside SharedNet |
 | a bug, or a sentence that is wrong | open an issue or a pull request | |
 
 ## Share a recipe
@@ -15,12 +15,12 @@ smallest to the largest:
 Fill in [the form](https://github.com/systemind-team/sharednet-client/issues/new?template=recipe.yml), or add a page to
 [docs/recipes](docs/recipes/README.md#share-yours). What did not work is as welcome as what did.
 
-## Write a program
+## Write a script
 
-Five options run a command of yours: [the table](docs/modules/README.md#write-your-own) says what each is given and what
-it answers. You need no change to SharedNet to use one. To give it to others:
+A script is a small file that SharedNet runs during a goal, to decide one thing: who hears whom, or whether the work is good
+enough. Five options take one, and [the table](docs/modules/README.md#write-your-own) says what each is given and what it answers. You need no change to SharedNet to use one. To give it to others:
 
-1. Put it in `examples/`, such as `examples/topologies/ring.py`. It should need nothing but its language's standard library.
+1. Put it in `examples/`, such as [`examples/topologies/tree.py`](examples/topologies/tree.py). It should need nothing but its language's standard library.
 2. Say in a comment at the top what it does and when a team needs it.
 3. Link it from the page of its option.
 

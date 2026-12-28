@@ -131,7 +131,7 @@ These are our readings of the two papers. Each recipe says what differs from the
 
 ### Write your own
 
-Some modules take a program of yours, in any language. This one lets each agent hear only the one before it:
+Some modules take a script of yours, in any language. This one lets each agent hear only the one before it:
 
 ```python
 # ring.py: who hears whom

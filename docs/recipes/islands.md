@@ -37,6 +37,6 @@ its limit of twelve minutes. The two islands also wrote one command twice, so sa
 
 **When it helps:** the goal has more than one good way to it, and you do not want everybody on the first one.
 
-**Make it yours:** give [a program of your own](../modules/delivery/topology.md#your-own) in place of `islands:2`, or add
+**Make it yours:** give [a script of your own](../modules/delivery/topology.md#your-own) in place of `islands:2`, or add
 `--merge-check 'python3 -m pytest -q'` so that nothing goes in that breaks the tests. The folder has to be a git
 repository with a commit.

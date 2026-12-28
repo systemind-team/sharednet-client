@@ -97,9 +97,9 @@ with what they saw: teams in the [style of Agensh](../recipes/agensh.md) and [of
 
 ## Write your own
 
-**With a program of yours.** Five options take a command, in any language. You change nothing in SharedNet:
+**With a script of yours.** Five options take a command, in any language. You change nothing in SharedNet:
 
-| Option | Your program | It is given | It answers with |
+| Option | Your script | It is given | It answers with |
 | --- | --- | --- | --- |
 | [`--topology ./mine.py`](delivery/topology.md) | draws who hears whom | the team, as JSON | whom each agent reaches, as JSON |
 | [`--probe '<command>'`](team/probe.md) | looks at the work on a clock | the workspace | text for everybody, or nothing |
