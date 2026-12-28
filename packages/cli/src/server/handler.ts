@@ -490,7 +490,8 @@ function parseWaitQuery(url: URL): MessageQuery & { timeoutMs: number } {
 }
 
 function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+  // The server's own socket keeps the process alive; a wait whose server has closed must not.
+  return new Promise((resolve) => void setTimeout(resolve, ms).unref());
 }
 
 /**

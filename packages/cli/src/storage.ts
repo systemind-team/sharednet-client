@@ -254,6 +254,11 @@ export function localServerEnvFile(paths: StoragePaths, port: number): string {
   return join(paths.stateDir, "local", `${port}.env`);
 }
 
+/** Where `sharednet local` keeps its data unless told otherwise: beside the env file, so the server on a port finds its own again. */
+export function localServerDataFile(paths: StoragePaths, port: number): string {
+  return join(paths.stateDir, "local", `${port}.db`);
+}
+
 export async function writeLocalServerEnv(path: string, text: string): Promise<void> {
   await writeSecureText(path, text);
 }

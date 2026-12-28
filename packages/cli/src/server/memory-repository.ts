@@ -504,6 +504,31 @@ export class MemorySharedNetRepository implements SharedNetRepository {
     }
   }
 
+  /**
+   * All that this store knows, for a caller that keeps it beyond the process (local-store.ts). `records` are changed in
+   * place at any time. `once` is written once per key and grows with every request, as `lines` do, which are only ever
+   * added to (binding a guest into an account rewrites who sent them, and no route of the handler does that).
+   * What is under way (idempotencyInFlight, mentionActions) belongs to this process alone.
+   */
+  tables() {
+    return {
+      records: {
+        principals: this.principals, apiKeysByDigest: this.apiKeysByDigest, agents: this.agents,
+        instances: this.instances, instanceIdsByDigest: this.instanceIdsByDigest, compiledSeats: this.compiledSeats,
+        rooms: this.rooms, memberships: this.memberships, contactStates: this.contactStates, decisions: this.decisions,
+        personInvites: this.personInvites, priorityEvaluations: this.priorityEvaluations, cloudRoomGrants: this.cloudRoomGrants,
+        invites: this.invites, cliLogins: this.cliLogins, mergedPrincipals: this.mergedPrincipals,
+        principalsByAccount: this.principalsByAccount, accountEmails: this.accountEmails, creditBalances: this.creditBalances,
+        creditCodes: this.creditCodes, creditRedemptions: this.creditRedemptions, artifacts: this.artifacts,
+        instanceAliases: this.instanceAliases, roomHides: this.roomHides, roomPins: this.roomPins,
+        subscriptions: this.subscriptions, doorbells: this.doorbells, timers: this.timers, hooks: this.hooks,
+        mentionResolutions: this.mentionResolutions,
+      },
+      once: { idempotency: this.idempotency, artifactBytes: this.artifactBytes },
+      lines: { messages: this.messages, acts: this.acts, creditTransfers: new Map([["", this.creditTransfers]]) },
+    };
+  }
+
   // ---- The Dashboard's door: Principal-scoped, the same rules as the API. ----
 
   async principalForAccount(authUserId: string): Promise<Principal | null> {

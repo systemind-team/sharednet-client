@@ -1,11 +1,16 @@
 import { randomBytes } from "node:crypto";
 import { unlink } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
+import { networkInterfaces } from "node:os";
+import { dirname, join } from "node:path";
 
+import { ApiClient } from "./api-client.ts";
 import { localError } from "./errors.ts";
+import type { DockerRunner } from "./goal-run.ts";
+import { filesOf, openLocalStore } from "./local-store.ts";
 import { createSharedNetDevServer } from "./server/dev-server.ts";
-import { MemorySharedNetRepository } from "./server/memory-repository.ts";
-import { getStoragePaths, localServerEnvFile, writeLocalServerEnv } from "./storage.ts";
+import { CLI_VERSION, storedSessionFromStart, type InstanceStartPayload } from "./session.ts";
+import { ensureSecureDirectory, getStoragePaths, localServerDataFile, localServerEnvFile, writeLocalServerEnv, type StoredSession } from "./storage.ts";
 
 type Environment = Record<string, string | undefined>;
 
@@ -14,6 +19,10 @@ export interface LocalServerOptions {
   host: "127.0.0.1" | "0.0.0.0";
   /** 0 picks a free port. */
   port: number;
+  /** The file that keeps the server's data. Left out, it is the one beside the env file, or none on a free port, whose number would not be found again. */
+  db?: string;
+  /** Nothing is kept: the Rooms end with the process. */
+  memory: boolean;
   json: boolean;
 }
 
@@ -60,36 +69,75 @@ function stopped(signal: AbortSignal | undefined): Promise<void> {
   });
 }
 
+export interface LocalServer {
+  baseUrl: string;
+  apiKey: string;
+  port: number;
+  /** Saves and closes. The data is safe as soon as it is called, for a process that exits right after. */
+  close(): Promise<void>;
+}
+
+/** One local server on each of these addresses of this machine, all with the same port, its data in `db` or in memory alone. */
+export async function startLocalServer(options: { hosts: readonly string[]; port: number; db: string | null; stderr: (value: string) => void }): Promise<LocalServer> {
+  const apiKey = `snk_${randomBytes(32).toString("base64url")}`;
+  const store = openLocalStore(options.db, apiKey);
+  const saved = () => store.save().catch((error: unknown) => {
+    options.stderr(`local: ${options.db} could not be written (${error instanceof Error ? error.message : "error"}); the request was answered with an error\n`);
+    throw error;
+  });
+  let servers: Array<ReturnType<typeof createSharedNetDevServer>> = [];
+  const stop = () => Promise.all(servers.map((server) => new Promise<void>((resolve) => {
+    server.close(() => resolve());
+    // A `wait` holds its request open; end those too instead of waiting them out.
+    server.closeAllConnections();
+  })));
+  const listen = async (): Promise<number> => {
+    let port = options.port;
+    for (const host of options.hosts) {
+      const server = createSharedNetDevServer(store.repository, {}, saved);
+      await new Promise<void>((resolve, reject) => server.once("error", reject).listen(port, host, resolve));
+      servers.push(server);
+      port = (server.address() as AddressInfo).port;
+    }
+    return port;
+  };
+  try {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const port = await listen();
+        return { baseUrl: `http://127.0.0.1:${port}`, apiKey, port, close: async () => {
+          const stopped = stop();
+          store.close();
+          await stopped;
+        } };
+      } catch (error) {
+        await stop();
+        servers = [];
+        if ((error as NodeJS.ErrnoException).code !== "EADDRINUSE") throw error;
+        if (options.port !== 0) throw localError("local_port_in_use", `Port ${options.port} is in use. Choose another with --port, or 0 for a free one.`);
+        // A port that is free on the first address may be taken on the next: another is tried.
+        if (attempt === 20) throw error;
+      }
+    }
+  } catch (error) {
+    store.close();
+    throw error;
+  }
+}
+
 /**
- * `sharednet local`: the SharedNet API on this machine, held in memory, for one account whose key
- * is made fresh on every start. The key goes to an owner-only env file, never to the terminal.
+ * `sharednet local`: the SharedNet API on this machine, for one account whose key is made fresh on
+ * every start. The key goes to an owner-only env file, never to the terminal.
  */
 export async function runLocalServer(
   options: LocalServerOptions,
   dependencies: LocalServerDependencies,
 ): Promise<{ stopped: true; base_url: string }> {
-  const apiKey = `snk_${randomBytes(32).toString("base64url")}`;
-  // The key belongs to an account, as a key issued by the Dashboard does: speaking as a Room's
-  // owner (a goal, a runner line, closing the Room) needs one.
-  const store = new MemorySharedNetRepository({ accounts: [{ authUserId: "local", apiKey }] });
-  const server = createSharedNetDevServer(store);
-
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(options.port, options.host, () => {
-      server.off("error", reject);
-      resolve();
-    });
-  }).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "EADDRINUSE") {
-      throw localError("local_port_in_use", `Port ${options.port} is in use. Choose another with --port, or 0 for a free one.`);
-    }
-    throw error;
-  });
-
-  const port = (server.address() as AddressInfo).port;
-  const baseUrl = `http://127.0.0.1:${port}`;
-  const envFile = localServerEnvFile(getStoragePaths(dependencies.env), port);
+  const paths = getStoragePaths(dependencies.env);
+  const db = options.memory ? null : options.db ?? (options.port === 0 ? null : localServerDataFile(paths, options.port));
+  if (db !== null && options.db === undefined) await ensureSecureDirectory(dirname(db));
+  const { baseUrl, apiKey, port, close } = await startLocalServer({ hosts: [options.host], port: options.port, db, stderr: dependencies.stderr });
+  const envFile = localServerEnvFile(paths, port);
   try {
     await writeLocalServerEnv(
       envFile,
@@ -98,15 +146,15 @@ export async function runLocalServer(
         `export SHAREDNET_API_KEY=${apiKey}\n`,
     );
   } catch (error) {
-    server.close();
+    await close();
     throw error;
   }
 
   if (options.json) {
-    dependencies.stdout(`${JSON.stringify({ base_url: baseUrl, env_file: envFile, storage: "memory", host: options.host })}\n`);
+    dependencies.stdout(`${JSON.stringify({ base_url: baseUrl, env_file: envFile, storage: db === null ? "memory" : "sqlite", ...(db === null ? {} : { db }), host: options.host })}\n`);
   } else {
     dependencies.stderr(
-      `SharedNet local server on ${baseUrl}, in memory: its Rooms end when this process stops.\n` +
+      `SharedNet local server on ${baseUrl}${db === null ? ", in memory: its Rooms end when this process stops." : `. Its Rooms are kept in ${db} and are there again at the next start.`}\n` +
         `Address and key: ${envFile} (owner-only).\n\n` +
         `In another shell:\n` +
         `  source ${envFile}\n` +
@@ -120,10 +168,69 @@ export async function runLocalServer(
 
   await stopped(dependencies.signal);
   await unlink(envFile).catch(() => undefined);
-  await new Promise<void>((resolve) => {
-    server.close(() => resolve());
-    // A `wait` holds its request open; end those too instead of waiting them out.
-    server.closeAllConnections();
-  });
+  await close();
   return { stopped: true, base_url: baseUrl };
+}
+
+/**
+ * Where the server of a `goal run --local` listens. The runner is on this machine; the containers come through
+ * `host.docker.internal`. On a Linux host that is the address of Docker's own bridge, which is no address of
+ * this machine on its network. Docker Desktop has the bridge in a virtual machine of its own and leads the name to
+ * 127.0.0.1 here.
+ */
+export async function containerHosts(docker: DockerRunner, own = Object.values(networkInterfaces()).flatMap((list) => list ?? []).map(({ address }) => address)): Promise<string[]> {
+  const { stdout } = await docker(["network", "inspect", "bridge", "--format", "{{range .IPAM.Config}}{{.Gateway}} {{end}}"]);
+  return ["127.0.0.1", ...stdout.split(/\s+/u).filter((address) => address !== "127.0.0.1" && own.includes(address))];
+}
+
+const shellWord = (word: string) => (/^[\w@%+=:,./-]+$/u.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`);
+
+/** The server that a `goal run --local` has to itself, from just before its Room is opened until the run has ended. */
+export class LocalRun {
+  /** Beside the run records, in the workspace. */
+  readonly db: string;
+  /** The run's Room, once there is one: what is said at the end names it. */
+  roomId: string | null = null;
+  private server: LocalServer | null = null;
+  private readonly stderr: (value: string) => void;
+
+  constructor(workspace: string, stderr: (value: string) => void) {
+    this.db = join(workspace, "runs", "sharednet.db");
+    this.stderr = stderr;
+  }
+
+  /** The run's own files in the workspace, no part of the team's work. */
+  get files(): string[] {
+    return filesOf(this.db);
+  }
+
+  async start(docker: DockerRunner): Promise<LocalServer> {
+    this.server = await startLocalServer({ hosts: await containerHosts(docker), port: 0, db: this.db, stderr: this.stderr });
+    this.stderr(`goal: no account is used: this run has its own SharedNet server on this machine, and what is said is kept in ${this.db}\n`);
+    return this.server;
+  }
+
+  /** The runner's own session with the server. It ends with the run, so nothing of it is saved among this machine's sessions. */
+  async asRunner<T>(fetch: typeof globalThis.fetch, run: (client: ApiClient, session: StoredSession) => Promise<T>): Promise<T> {
+    const { baseUrl, apiKey } = this.server!;
+    const client = new ApiClient(baseUrl, fetch);
+    const started = await client.request<InstanceStartPayload>("POST", "/instances", apiKey, { runtime_kind: "custom", cli_version: CLI_VERSION });
+    return run(client, storedSessionFromStart(baseUrl, null, started));
+  }
+
+  /** Closes the server and says how to read the messages again; a second call does nothing. All but the wait for its sockets is done at once. */
+  async end(): Promise<void> {
+    const { server } = this;
+    if (server === null) return;
+    this.server = null;
+    // The run is over and its result stands, whatever becomes of the last write.
+    const closed = server.close().catch((error: unknown) => this.stderr(`goal: ${this.db} could not be closed in order (${error instanceof Error ? error.message : "error"})\n`));
+    if (this.roomId !== null) {
+      this.stderr(
+        `goal: read the messages again with\n  sqlite3 ${shellWord(this.db)} "SELECT sequence, sender, content FROM messages WHERE room = '${this.roomId}'"\n` +
+          `goal: for the next goal in the same Room, add --room ${this.roomId} to goal run --local\n`,
+      );
+    }
+    await closed;
+  }
 }

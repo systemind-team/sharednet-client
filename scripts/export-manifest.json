@@ -276,7 +276,8 @@
         "protocol imports point at ../protocol/ inside the CLI package",
         "The default store no longer builds the Postgres runtime repository (not ported): without a store passed in, the handler answers 503 service_unavailable, as the service does without a database.",
         "goal Rooms take their next goal: `POST /api/v1/rooms/<id>/reopen` by the owner's key, and a goal may follow one that has ended (also proposed to the service)",
-        "a goal Room's owner takes a seat up again for the Room's next goal: `POST /api/v1/rooms/<id>/members/<member>/token` by the owner's key, for a seat that Room's own invite made and nobody has bound (also proposed to the service)"
+        "a goal Room's owner takes a seat up again for the Room's next goal: `POST /api/v1/rooms/<id>/members/<member>/token` by the owner's key, for a seat that Room's own invite made and nobody has bound (also proposed to the service)",
+        "a wait's pause no longer keeps the process alive once its server has closed"
       ]
     },
     "packages/cli/src/server/memory-repository.ts": {
@@ -287,7 +288,8 @@
         "Ported for `sharednet local` from the private service repository; licensed MIT here with the rest of this repository.",
         "protocol imports point at ../protocol/ inside the CLI package",
         "goal Rooms take their next goal: `POST /api/v1/rooms/<id>/reopen` by the owner's key, and a goal may follow one that has ended (also proposed to the service)",
-        "a goal Room's owner takes a seat up again for the Room's next goal: `POST /api/v1/rooms/<id>/members/<member>/token` by the owner's key, for a seat that Room's own invite made and nobody has bound (also proposed to the service)"
+        "a goal Room's owner takes a seat up again for the Room's next goal: `POST /api/v1/rooms/<id>/members/<member>/token` by the owner's key, for a seat that Room's own invite made and nobody has bound (also proposed to the service)",
+        "tables() hands out what the store knows, for `sharednet local` to keep it in a SQLite file (packages/cli/src/local-store.ts)"
       ]
     },
     "packages/cli/src/server/repository.ts": {
@@ -369,7 +371,8 @@
       "sourceSha256": "be11faa82a281ed4efc361b7e79b3c1564131ebfbfa48d174b74e09ef0c2fcff",
       "changes": [
         "Ported for `sharednet local` from the private service repository; licensed MIT here with the rest of this repository.",
-        "protocol imports point at ../protocol/ inside the CLI package"
+        "protocol imports point at ../protocol/ inside the CLI package",
+        "an optional third argument is waited for before any answer leaves, so that what was acknowledged is on disk"
       ]
     },
     "packages/cli/src/server/cloud-room-grants.test.ts": {
@@ -731,6 +734,9 @@
     "docs/assets/sharednet-logo.svg",
     "packages/cli/src/local.ts",
     "packages/cli/src/local.test.ts",
+    "packages/cli/src/local-store.ts",
+    "packages/cli/src/local-store.test.ts",
+    "packages/cli/src/goal-run-local.test.ts",
     "packages/cli/src/protocol/envelope-schema.ts",
     "packages/cli/src/protocol/envelope-schema.test.ts",
     "docs/local-server.md",
