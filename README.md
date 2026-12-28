@@ -124,7 +124,7 @@ going when no post wakes it:
 | --- | --- | --- |
 | [Agensh style](docs/recipes/agensh.md) | a fixed team of peers claims parts of the work, and merges all the time | `--workspaces own`<br>`--merge-on commit`<br>`--task-board open`<br>`--loop self` |
 | [SMAT style](docs/recipes/smat.md) | one agent starts, recruits others for work it finds, and they retire when done | `--recruit 32`<br>`--task-board open`<br>`--message-routing mentions-only` |
-| [Islands](docs/recipes/islands.md) | groups explore apart, and share what they choose | `--topology islands:2`<br>`--workspaces own` |
+| [Islands](docs/recipes/islands.md) | groups explore apart, and share what they choose | `--topology islands:2`<br>`--workspaces own`<br>`--loop self` |
 
 These are our readings of the two papers. Each recipe says what differs from the original. Found a set that works well?
 [Share it](docs/recipes/README.md#share-yours), with what you saw.
