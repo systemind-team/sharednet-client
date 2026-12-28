@@ -194,10 +194,7 @@ export function parseCron(expression: string): CronSchedule {
 function cronDayMatches(schedule: CronSchedule, at: Date): boolean {
   const day = schedule.days.has(at.getDate());
   const weekday = schedule.weekdays.has(at.getDay());
-  if (schedule.daysRestricted && schedule.weekdaysRestricted) return day || weekday;
-  if (schedule.daysRestricted) return day;
-  if (schedule.weekdaysRestricted) return weekday;
-  return true;
+  return schedule.daysRestricted && schedule.weekdaysRestricted ? day || weekday : day && weekday;
 }
 
 /** The first whole minute strictly after `after` that the schedule names, in this machine's time. */
