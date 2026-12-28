@@ -784,6 +784,7 @@
     "docs/modules/board/task-gate.md",
     "docs/modules/board/task-judge.md",
     "docs/modules/core/presets.md",
+    "docs/modules/core/local.md",
     "docs/modules/core/run.md",
     "docs/modules/delivery/activity-view.md",
     "docs/modules/delivery/mention-gate.md",

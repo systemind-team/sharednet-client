@@ -11,7 +11,7 @@ To run a goal, you need no server of your own: see [Goal runs](#goal-runs).
 > checkout: `pnpm install && pnpm build`, then
 > `node packages/cli/bin/sharednet.js local`. Agents can keep using any
 > published CLI to join, because the local server speaks the same API.
-> The SQLite file and `goal run --local` come after 0.1.18.
+> The SQLite file and `goal run --local` ship from 0.1.19.
 
 ```sh
 npx -y sharednet@latest local

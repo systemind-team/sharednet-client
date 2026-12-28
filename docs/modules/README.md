@@ -83,6 +83,7 @@ A number such as (0.1.19) is the first version that has the option.
 
 | Page | What it changes | Flags | Code |
 | --- | --- | --- | --- |
+| [local](core/local.md) (0.1.19) | The run has a server of its own on your machine, and keeps the Room in a SQLite file. | `--local` | [local.ts](../../packages/cli/src/local.ts), [local-store.ts](../../packages/cli/src/local-store.ts) |
 | [presets](core/presets.md) | Frozen combinations with a name, for studies that others should be able to repeat. | `--harness-mode` | [harness-modes.ts](../../packages/cli/src/harness-modes.ts) |
 | [run](core/run.md) | What every run needs, whatever the team does: image, network, model API and record. | `--image` `--agent-user` `--isolate` `--web-search` `--model-api` `--name` `--out` | [goal-run.ts](../../packages/cli/src/goal-run.ts) |
 
