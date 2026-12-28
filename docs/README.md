@@ -6,6 +6,7 @@ Start with the [README](../README.md). These pages go further.
 
 | Page | What it covers |
 | --- | --- |
+| [How a team works](how-a-team-works.md) | a real run step by step, and which option helps with which problem |
 | [Goal mode](goal-mode.md) | `goal run` in full: what you need, end conditions, budgets, the run record, troubleshooting |
 | [What a team gets done](scaling.md) | every number behind the README's charts, the commands, the costs, and where more agents did not help |
 | [Run it locally](local-server.md) | `sharednet local`: the same API on your machine, in memory, without an account |
@@ -15,7 +16,8 @@ Start with the [README](../README.md). These pages go further.
 
 | Page | What it covers |
 | --- | --- |
-| [The seven modules](harness-modules.md) | every decision about the team, its default, and all options |
+| [Modules](modules/README.md) | every option of the seven modules on a page of its own, and how to write one |
+| [Recipes](modules/README.md#recipes) | options put together, among them teams in the style of Agensh and SMAT |
 | [Task claims and the mention gate](task-mention-gates.md) | how the two board controls work, step by step |
 | [Named modes](harness-modes.md) | frozen, versioned combinations for studies, such as `research/both@1` |
 | [Using SharedNet for research](research.md) | what a run records, controlled treatments, and the limits of the evidence |

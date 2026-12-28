@@ -13,7 +13,7 @@
  *   workspace    --workspaces, --merge-check, --hand-in-check,   shared           workspaces.ts
  *                --merge-on
  *
- * See docs/harness-modules.md for what each slot is for and what an experiment changes in it.
+ * docs/modules/README.md has a page for every option, and says how to add one.
  */
 import type { Probe } from "./information.ts";
 import type { MessageSchema } from "./protocol.ts";
