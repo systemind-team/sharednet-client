@@ -24,6 +24,7 @@ import { parseWorkspaces } from "./modules/workspaces.ts";
 import { agentsReach, shellIn, workspaceFits } from "./modules/workspace-fits.ts";
 import { parseRoster } from "./modules/team.ts";
 import { parseClaims } from "./modules/standing.ts";
+import { parseRecruit } from "./modules/recruit.ts";
 import { drawTopology, parseTopology, reachesOf } from "./modules/topology.ts";
 import { refreshIfNeeded, registerInstance, resolveApiKey, savedSessions, selectSession } from "./session.ts";
 import { deleteSession, getStoragePaths, type StoragePaths, type StoredSession } from "./storage.ts";
@@ -169,6 +170,7 @@ const optionValueNames = new Set([
   "task-judge",
   "task-board",
   "roster",
+  "recruit",
   "topology",
   "message-schema",
   "probe",
@@ -733,7 +735,7 @@ export async function sayNextGoal(client: ApiClient, apiKey: string, runnerToken
 }
 
 async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments, dependencies: ResolvedDependencies): Promise<unknown> {
-  assertOnlyOptions(parsed, ["agent", "until", "workspace", "out", "name", "image", "agent-user", "isolate", "model-api", "check-every", "quiet-checks", "web-search", "turn-limit", "active-turns", "turn-policy", "loop", "rest", "said-by", "first-turn", "claims", "seats", "type", "mention-gate", "task-gate", "message-routing", "harness-mode", "reasoning-effort", "claude-effort", "context-window", "compact-at", "task-judge", "task-board", "roster", "activity-view", "topology", "message-schema", "probe", "probe-every", "workspaces", "merge-check", "hand-in-check", "merge-on", "disallow-tools", "resume-from", "earlier-rooms", "room"]);
+  assertOnlyOptions(parsed, ["agent", "until", "workspace", "out", "name", "image", "agent-user", "isolate", "model-api", "check-every", "quiet-checks", "web-search", "turn-limit", "active-turns", "turn-policy", "loop", "rest", "said-by", "first-turn", "claims", "seats", "type", "mention-gate", "task-gate", "message-routing", "harness-mode", "reasoning-effort", "claude-effort", "context-window", "compact-at", "task-judge", "task-board", "roster", "recruit", "activity-view", "topology", "message-schema", "probe", "probe-every", "workspaces", "merge-check", "hand-in-check", "merge-on", "disallow-tools", "resume-from", "earlier-rooms", "room"]);
   const requestedType = roomType(parsed);
   const namedMode = option(parsed, "harness-mode");
   const turnPolicy = option(parsed, "turn-policy") ?? "legacy";
@@ -804,10 +806,19 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   if (parsed.positionals.length !== 1) {
     throw localError(
       "invalid_arguments",
-      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model][=<seat name>] [--agent claude-code|gemini[:model][=<seat name>]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--active-turns <n>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--first-turn room|alone|relay] [--said-by any|all [--claims standing|literal]] [--seats guests|own] [--reasoning-effort none|minimal|low|medium|high|xhigh|max] [--claude-effort low|medium|high|xhigh|max] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--workspaces shared|own [--merge-check <command>] [--hand-in-check <command>] [--merge-on turn|commit]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
+      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model][=<seat name>] [--agent claude-code|gemini[:model][=<seat name>]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--active-turns <n>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--first-turn room|alone|relay] [--said-by any|all [--claims standing|literal]] [--seats guests|own] [--reasoning-effort none|minimal|low|medium|high|xhigh|max] [--claude-effort low|medium|high|xhigh|max] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--recruit <most members in all>] [--activity-view[=runner|board]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--workspaces shared|own [--merge-check <command>] [--hand-in-check <command>] [--merge-on turn|commit]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
     );
   }
   const agents = parseAgents(parsed.repeated.get("agent") ?? []);
+  const recruit = parseRecruit(option(parsed, "recruit"), agents.length);
+  if (recruit !== null) {
+    // Each of these is worked out for the team a run starts with. Which of them a growing team needs is decided when one does.
+    const fixed = ["harness-mode", "topology", "activity-view", "said-by", "claims", "first-turn", "resume-from", "room", "turn-policy", "task-gate"].filter((name) => parsed.options.has(name));
+    if (modules.workspaces?.kind === "own") fixed.push("workspaces own");
+    if (type === "compiled") fixed.push("type compiled");
+    if (fixed.length) throw localError("invalid_arguments", `--recruit does not go with ${fixed.map((name) => `--${name}`).join(", ")} yet.`);
+    Object.assign(modules, { recruit, recruitStart: agents.length });
+  }
   modules.topology = await drawTopology(modules.topology, agents, dependencies.cwd);
   // Claude Code tools kept from the Claude Code seats; Codex has no such list, so a run without a Claude Code seat refuses it.
   const disallowedTools = parseDisallowedTools(option(parsed, "disallow-tools"));

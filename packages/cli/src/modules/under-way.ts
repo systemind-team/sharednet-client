@@ -16,12 +16,18 @@ export const PATIENCE_MS = 600_000;
 interface Seat { turn: number; clear: number; merging: number; owes: boolean; told: string; knows: number; down: boolean; gone: boolean; sign: number }
 
 export class UnderWay {
-  private readonly seats: ReadonlyMap<string, Seat>;
+  private readonly seats: Map<string, Seat>;
   private readonly now: () => number;
 
   constructor(seats: readonly string[], now: () => number) {
     this.now = now;
-    this.seats = new Map(seats.map((name) => [name, { turn: 0, clear: 0, merging: 0, owes: false, told: "", knows: 0, down: false, gone: false, sign: 0 }]));
+    this.seats = new Map();
+    for (const name of seats) this.joins(name);
+  }
+
+  /** A seat of the run, from its start or brought in later (`--recruit`). */
+  joins(name: string): void {
+    this.seats.set(name, { turn: 0, clear: 0, merging: 0, owes: false, told: "", knows: 0, down: false, gone: false, sign: 0 });
   }
 
   private of(name: string): Seat {

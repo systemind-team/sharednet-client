@@ -5,7 +5,7 @@
  * run record), so two runs can be told apart by their modules alone.
  *
  *   slot         option(s)                                       default          module file
- *   team         --roster                                        names            team.ts
+ *   team         --roster, --recruit                             names, none      team.ts, recruit.ts
  *   state        --task-judge, --activity-view, --task-board     off, off, off    state.ts, runner-view.ts
  *   topology     --topology                                      all              topology.ts
  *   protocol     --message-schema                                free             protocol.ts
@@ -30,6 +30,9 @@ export interface HarnessModules {
   probe: Probe | null;
   /** Left out: names only. */
   roster?: Roster;
+  /** How many the team may have had in all, when its agents may bring in others; and how many it starts with. Left out: nobody can be brought in. */
+  recruit?: number;
+  recruitStart?: number;
   /** Left out: off. */
   taskBoard?: TaskBoard;
   /** Left out: one workspace every seat shares. */
@@ -46,7 +49,7 @@ export const DEFAULT_MODULES: HarnessModules = Object.freeze({
 
 export function isDefaultModules(modules: HarnessModules): boolean {
   return modules.taskJudge === "off" && !modules.activityView && modules.topology.kind === "all" && modules.messageSchema === "free" && modules.probe === null
-    && (modules.roster ?? "names") === "names" && (modules.taskBoard ?? "off") === "off" && (modules.workspaces?.kind ?? "shared") === "shared";
+    && (modules.roster ?? "names") === "names" && (modules.taskBoard ?? "off") === "off" && !modules.recruit && (modules.workspaces?.kind ?? "shared") === "shared";
 }
 
 /** A program may change after the run, so the record keeps what it said and which version of it said so. */
@@ -60,7 +63,7 @@ export function describeModules(modules: HarnessModules): Record<string, unknown
   // A slot at its default adds nothing, so a record is what it was before the slot existed.
   return {
     state: { task_judge: modules.taskJudge, activity_view: modules.activityView, ...((modules.taskBoard ?? "off") === "off" ? {} : { task_board: modules.taskBoard }) },
-    ...((modules.roster ?? "names") === "names" ? {} : { team: { roster: modules.roster } }),
+    ...((modules.roster ?? "names") === "names" && !modules.recruit ? {} : { team: { ...((modules.roster ?? "names") === "names" ? {} : { roster: modules.roster }), ...(modules.recruit ? { recruit: modules.recruit, start: modules.recruitStart } : {}) } }),
     topology: describeTopology(modules.topology),
     protocol: modules.messageSchema,
     information: modules.probe ? { probe: modules.probe.command, every_ms: modules.probe.everyMs } : null,

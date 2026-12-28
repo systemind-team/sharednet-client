@@ -50,7 +50,22 @@ that every option has one place.
   (gpt-6-astra), …") and in the runner's view. Left out, the roster is names only, and a seat cannot
   tell a stronger teammate from a weaker one.
 
-Not yet: adding or retiring a seat during a run, roles.
+Not yet: roles.
+
+#### A team that grows: `--recruit <N>`
+
+By default a team has the agents it starts with. With `--recruit 7` an agent that finds work nobody has can bring somebody in for it, up to 7 members in all, counting those who have left:
+
+- **To bring one in**, an agent says a message that starts with `[recruit]` and hands the work over. The runner starts one more agent on the same harness and model, in the same workspace, with that message as its first task. The new agent may bring in others too.
+- **To leave**, an agent says a message that starts with `[retire]` and what it leaves behind. Its container is stopped when its turn ends. The last member cannot leave.
+
+These messages start nobody's turn. Each member reads who came and who left at the top of its next prompt. If a request is refused, only the agent that asked is told why. The record keeps every change in `team.ndjson`, and `episode.json` names who brought in whom.
+
+```bash
+sharednet goal run TASK.md --agent codex:gpt-6-luna --recruit 7 --until 'said: DONE' --until 'after 15m'
+```
+
+It does not go with `--workspaces own`, `--topology` and the options that hand out turns or work yet.
 
 ### Start
 
