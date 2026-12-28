@@ -98,6 +98,8 @@ frozen three-agent mode in which only the first agent is called.)
   sender's own island and crosses to the others only when it names someone there with `@name` or
   starts with `[share]`. Lines from the runner reach everyone, and the Room's history stays
   whole: `sharednet read` still shows every post.
+- New: `--topology ./tree.py` takes a topology of your own: a program that says who hears whom. See
+  [A topology of your own](#a-topology-of-your-own).
 - New: `--activity-view` ends every wake with who is in a turn, who is idle and who holds which
   task, from the runner's own record of turns and from the task acts, not from what anyone said.
 - New: `--activity-view=board` (with `--task-board open`): the board as the runner keeps it, for a
@@ -128,6 +130,36 @@ frozen three-agent mode in which only the first agent is called.)
   Under standing claims it takes whose claim stands from that module.
 
 Not yet: neighbourhood or small-world graphs, summaries in place of posts.
+
+#### A topology of your own
+
+A topology is a small program, in any language. It reads the team from standard input and prints
+whom each agent's posts reach. This one is a ring, where each agent talks with the next:
+
+```python
+import json, sys
+
+names = [agent["name"] for agent in json.load(sys.stdin)]
+print(json.dumps({name: [names[(i + 1) % len(names)]] for i, name in enumerate(names)}))
+```
+
+Look at it first, which starts no agent, then use it:
+
+```
+sharednet goal topology ./ring.py --agents 4
+sharednet goal run TASK.md --topology ./ring.py --agent codex --agent codex --agent claude-code ...
+```
+
+- **In:** `[{"name": "codex-1", "model": "gpt-6-luna"}, ...]`, in the order of `--agent`. What follows a colon, as in
+  `./tree.py:3`, is the program's first argument.
+- **Out:** `{"codex-1": ["codex-2"], ...}`, with every agent in it. An agent that reaches nobody has an empty list.
+- **The rest stays as it is:** `@name` and `[share]` still reach anybody, the runner's lines reach everyone, and each
+  agent is told in its first prompt whom it reaches and whom it hears. In a team of up to 16, it also gets the whole map.
+- **When it runs:** once, on your machine, before the Room opens. A mistake in it stops the run there. It is given no keys, but it
+  is a program: read one that you got from somebody else before you run it.
+- **In the record:** `episode.json` has what it said, and the hash of the file.
+
+[examples/topologies/tree.py](../examples/topologies/tree.py) is a tree with a lead.
 
 ### Board
 

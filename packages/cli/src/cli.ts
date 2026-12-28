@@ -24,7 +24,7 @@ import { parseWorkspaces } from "./modules/workspaces.ts";
 import { agentsReach, shellIn, workspaceFits } from "./modules/workspace-fits.ts";
 import { parseRoster } from "./modules/team.ts";
 import { parseClaims } from "./modules/standing.ts";
-import { parseTopology } from "./modules/topology.ts";
+import { drawTopology, parseTopology, reachesOf } from "./modules/topology.ts";
 import { refreshIfNeeded, registerInstance, resolveApiKey, savedSessions, selectSession } from "./session.ts";
 import { deleteSession, getStoragePaths, type StoragePaths, type StoredSession } from "./storage.ts";
 import type { ProcessProbe } from "./process-identity.ts";
@@ -147,6 +147,7 @@ const optionValueNames = new Set([
   "turn-limit",
   "active-turns",
   "agent-user",
+  "agents",
   "model-api",
   "turn-policy",
   "loop",
@@ -629,6 +630,18 @@ async function goalCommand(
   const parsed = parseArguments(commandArgs);
   if (action === "run") return goalRunCommand(parsed, globals, dependencies);
   if (action === "serve-demo") return goalServeDemoCommand(parsed, globals, dependencies);
+  if (action === "topology") {
+    // Who hears whom, before a run costs anything: `goal topology ./tree.py --agent codex:gpt-6-luna …`, or just how many.
+    assertOnlyOptions(parsed, ["agent", "agents"]);
+    assertPositionals(parsed, 1);
+    const count = Number(option(parsed, "agents") ?? 4);
+    if (!Number.isSafeInteger(count) || count < 1 || count > 1_000) throw localError("invalid_arguments", "--agents is how many agents to try it with, 1 to 1000.");
+    const team = parseAgents(parsed.repeated.get("agent") ?? Array.from({ length: count }, () => "codex"));
+    const topology = await drawTopology(parseTopology(parsed.positionals[0]), team, dependencies.cwd);
+    const reaches = reachesOf(team.map(({ name }) => name), topology), width = Math.max(...team.map(({ name }) => name.length));
+    if (globals.json) return { reaches };
+    return { hook: true, lines: [`${"What is said by".padEnd(width)}  reaches`, ...Object.entries(reaches).map(([name, reached]) => `${name.padEnd(Math.max(width, 15))}  ${reached.join(", ") || "nobody"}`)] };
+  }
   if (action === "start") {
     assertOnlyOptions(parsed, ["name", "description", "with", "until", "type"]);
     assertPositionals(parsed, 1);
@@ -795,6 +808,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
     );
   }
   const agents = parseAgents(parsed.repeated.get("agent") ?? []);
+  modules.topology = await drawTopology(modules.topology, agents, dependencies.cwd);
   // Claude Code tools kept from the Claude Code seats; Codex has no such list, so a run without a Claude Code seat refuses it.
   const disallowedTools = parseDisallowedTools(option(parsed, "disallow-tools"));
   if (disallowedTools.length > 0 && !agents.some((agent) => agent.driver === "claude-code")) {

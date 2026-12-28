@@ -49,13 +49,19 @@ export function isDefaultModules(modules: HarnessModules): boolean {
     && (modules.roster ?? "names") === "names" && (modules.taskBoard ?? "off") === "off" && (modules.workspaces?.kind ?? "shared") === "shared";
 }
 
+/** A program may change after the run, so the record keeps what it said and which version of it said so. */
+function describeTopology(topology: Topology): unknown {
+  if (topology.kind === "own") return { program: topology.argument === null ? topology.program : `${topology.program}:${topology.argument}`, sha256: topology.sha256, reaches: topology.reaches };
+  return topology.kind === "islands" ? `islands:${topology.count}` : "all";
+}
+
 /** What a run record says about its modules. */
 export function describeModules(modules: HarnessModules): Record<string, unknown> {
   // A slot at its default adds nothing, so a record is what it was before the slot existed.
   return {
     state: { task_judge: modules.taskJudge, activity_view: modules.activityView, ...((modules.taskBoard ?? "off") === "off" ? {} : { task_board: modules.taskBoard }) },
     ...((modules.roster ?? "names") === "names" ? {} : { team: { roster: modules.roster } }),
-    topology: modules.topology.kind === "islands" ? `islands:${modules.topology.count}` : "all",
+    topology: describeTopology(modules.topology),
     protocol: modules.messageSchema,
     information: modules.probe ? { probe: modules.probe.command, every_ms: modules.probe.everyMs } : null,
     ...(modules.workspaces?.kind === "own" ? { workspace: { kind: "own", merge_check: modules.workspaces.mergeCheck, ...(modules.workspaces.handInCheck ? { hand_in_check: modules.workspaces.handInCheck } : {}), ...(modules.workspaces.mergeOn ? { merge_on: modules.workspaces.mergeOn } : {}) } } : {}),
