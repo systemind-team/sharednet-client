@@ -22,13 +22,14 @@ async function sandbox(): Promise<Record<string, string>> {
 }
 
 /** Starts `sharednet local` and resolves once it has said where it is. */
-async function startLocal(env: Record<string, string>, args: string[] = []) {
+async function startLocal(env: Record<string, string>, args: string[] = [], port = "0") {
   const controller = new AbortController();
   const stdout: string[] = [];
   const stderr: string[] = [];
-  let announced!: (value: { base_url: string; env_file: string; storage: string; host: string }) => void;
-  const ready = new Promise<{ base_url: string; env_file: string; storage: string; host: string }>((resolve) => { announced = resolve; });
-  const exit = runCli(["local", "--port", "0", "--json", ...args], {
+  type Info = { base_url: string; env_file: string; storage: string; db?: string; host: string };
+  let announced!: (value: Info) => void;
+  const ready = new Promise<Info>((resolve) => { announced = resolve; });
+  const exit = runCli(["local", "--port", port, "--json", ...args], {
     env,
     signal: controller.signal,
     stdout: (value) => {
@@ -53,7 +54,9 @@ describe("sharednet local", () => {
   it("serves the API in memory, hands its key over in an owner-only file, and removes the file on stop", async () => {
     const env = await sandbox();
     const local = await startLocal(env);
+    // Port 0 with no --db: a server that would not be found again keeps nothing.
     expect(local.info).toMatchObject({ storage: "memory", host: "127.0.0.1" });
+    expect(local.info).not.toHaveProperty("db");
     expect(local.info.base_url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
     expect(local.info.env_file).toBe(join(env.XDG_STATE_HOME!, "sharednet", "local", `${new URL(local.info.base_url).port}.env`));
 
@@ -100,6 +103,45 @@ describe("sharednet local", () => {
     expect(await local.exit).toBe(0);
   });
 
+  it("keeps its Rooms in a file beside the env file, where the next server on that port finds them", async () => {
+    const env = await sandbox();
+    const free = createServer();
+    await new Promise<void>((resolve) => free.listen(0, "127.0.0.1", resolve));
+    const port = String((free.address() as { port: number }).port);
+    await new Promise((resolve) => free.close(resolve));
+    const owner = async (info: { base_url: string; env_file: string }) => ({ ...env, SHAREDNET_BASE_URL: info.base_url, SHAREDNET_API_KEY: /^export SHAREDNET_API_KEY=(\S+)$/m.exec(await readFile(info.env_file, "utf8"))![1]! });
+
+    const first = await startLocal(env, [], port);
+    expect(first.info).toMatchObject({ storage: "sqlite", db: join(env.XDG_STATE_HOME!, "sharednet", "local", `${port}.db`) });
+    await cli(["session", "start", "--new"], await owner(first.info));
+    const { room } = await cli(["room", "create", "--name", "Kept"], await owner(first.info));
+    await cli(["room", "post", room.id, "--content", "still here"], await owner(first.info));
+    first.stop();
+    expect(await first.exit).toBe(0);
+
+    // The session saved before the restart still speaks for its seat.
+    const second = await startLocal(env, [], port);
+    expect((await cli(["room", "messages", room.id], await owner(second.info))).items.map((message: { content: string }) => message.content)).toEqual(["still here"]);
+    second.stop();
+    await second.exit;
+
+    const forgetful = await startLocal(env, ["--memory"], port);
+    expect(forgetful.info.storage).toBe("memory");
+    forgetful.stop();
+    await forgetful.exit;
+  });
+
+  it("says where its Rooms are, or that they end with it", async () => {
+    const env = await sandbox();
+    const db = join(env.HOME!, "a b.db");
+    for (const [args, says] of [[["--db", db], `. Its Rooms are kept in ${db} and are there again at the next start.\n`], [["--memory"], ", in memory: its Rooms end when this process stops.\n"]] as const) {
+      const controller = new AbortController();
+      const stderr: string[] = [];
+      expect(await runCli(["local", "--port", "0", ...args], { env, signal: controller.signal, stdout: () => undefined, stderr: (line) => { stderr.push(line); controller.abort(); } })).toBe(0);
+      expect(stderr.join("")).toContain(says);
+    }
+  });
+
   it("refuses a port that is already taken", async () => {
     const env = await sandbox();
     const blocker = createServer();
@@ -126,7 +168,7 @@ describe("sharednet local", () => {
 
   it("rejects options it does not take", async () => {
     const env = await sandbox();
-    for (const argv of [["local", "--name", "x"], ["local", "extra"], ["local", "--session", "i_AbCdEfGhIj"]]) {
+    for (const argv of [["local", "--name", "x"], ["local", "extra"], ["local", "--session", "i_AbCdEfGhIj"], ["local", "--db", "x.db", "--memory"]]) {
       const stderr: string[] = [];
       expect(await runCli([...argv, "--json"], { env, stdout: () => undefined, stderr: (v) => stderr.push(v) })).not.toBe(0);
       expect(JSON.parse(stderr.join("")).error.code).toMatch(/^invalid_|unknown_option/);

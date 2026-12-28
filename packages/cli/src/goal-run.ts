@@ -3,12 +3,14 @@ import { controlPaths, isTaskMessage, type Task } from "./board-controls.ts";
 import { DEFAULT_MODULES, describeModules, seatEnvironment, type HarnessModules } from "./modules/index.ts";
 import { PROBE_HELP, probeMessage } from "./modules/information.ts";
 import { SBAR_HELP, renderRequests, requestsFor } from "./modules/protocol.ts";
+import { RECRUIT_MARK, TEAM_MARK, Team, isStaffing, nextName, recruitHelp, recruitNote, staffingOf } from "./modules/recruit.ts";
 import { RUNNER_VIEW_DIR, RUNNER_VIEW_EVERY_MS, RUNNER_VIEW_HELP, RoomLog, RunnerView, WORKSPACE_ALIASES } from "./modules/runner-view.ts";
 import { BOARD_VIEW_EVERY_MS, BOARD_VIEW_HELP, BoardView } from "./modules/board-view.ts";
 import { ACTIVITY_HELP, TASK_BOARD_HELP, TASK_JUDGE_HELP, renderActivity } from "./modules/state.ts";
 import { apart, firstTurnNote, Relay, type FirstTurn } from "./modules/first-turn.ts";
 import { ClaimBoard, missingNote, QUIET_MS, restingNote, STALL_LOOK_S, stalledNote, standingRule, type Claims } from "./modules/standing.ts";
 import { seatLabel } from "./modules/team.ts";
+import { OwnRouting } from "./modules/routing.ts";
 import { reachable, topologyHelp } from "./modules/topology.ts";
 import { UnderWay } from "./modules/under-way.ts";
 import { COMMITS_EVERY_MS, MERGES, OVERLAY_NEEDS, SeatWorkspaces, layerPath, limited, marked, stopMarked, workspacesRule, type Merge, type MergeOutcome, type WorkspaceKind } from "./modules/workspaces.ts";
@@ -316,6 +318,8 @@ const FAILED_TURN_REST_MS = 120_000;
 const FAILED_TURN_REST_CAP_MS = 1_800_000;
 /** The run's log says so once when a seat has failed this many times in a row, and once when it works again. */
 const FAILED_TURNS_NOTED = 3;
+/** How often what the seats said is looked through for a call for another agent. */
+const STAFF_EVERY_MS = 2_000;
 export const failedTurnRestMs = (failedInARow: number): number => Math.min(FAILED_TURN_REST_CAP_MS, FAILED_TURN_REST_MS * 2 ** Math.max(0, failedInARow - 1));
 
 /** The gateway of an isolated run: the one container on its internal network that has a way out. */
@@ -710,18 +714,22 @@ export interface WakeShape {
   through: number;
 }
 
-export type MessageRouting = "broadcast" | "mentions" | "mentions-only" | "board";
+/** `own`: by a file of somebody's own (modules/routing.ts). */
+export type MessageRouting = "broadcast" | "mentions" | "mentions-only" | "board" | "own";
 /**
  * Routing chooses wake recipients, not board visibility. A message that names no known seat
  * wakes everyone under `mentions` and nobody under `mentions-only`; `@all` wakes everyone in both.
  * Under `board` (with `--activity-view=board`) a message wakes the seats it names and those it
  * `concerns`: whoever holds or helps an item it is about. `@all` wakes nobody; the board counts it.
+ * Under `own` it wakes those it `concerns` by somebody's own file; what the runner or the owner says goes by `mentions`.
  */
 export function routeWake(wake: WakeShape, seat: { name: string }, seats: Array<{ name: string; member_id?: string | null }>, mode: MessageRouting, concerns?: (message: WakeShape["messages"][number]) => boolean): WakeShape {
   if (mode === "broadcast") return wake;
   const me = seats.find(other => other.name === seat.name);
   // The runner's own @all lines (a probe, a check) are machinery, and reach everyone.
   const fromRunnerToAll = (message: WakeShape["messages"][number]) => message.sender?.name === "runner" && mentions(message.content, { memberId: "", name: "all" });
+  const fromSeat = (message: WakeShape["messages"][number]) => seats.some(other => (message.sender?.member_id && other.member_id === message.sender.member_id) || other.name === message.sender?.name);
+  if (mode === "own") return { ...wake, messages: wake.messages.filter(message => (fromSeat(message) ? concerns?.(message) ?? true : routeWake({ ...wake, messages: [message] }, seat, seats, "mentions").messages.length > 0)) };
   if (mode === "board") return { ...wake, messages: wake.messages.filter(message => mentions(message.content, { memberId: me?.member_id ?? "", name: seat.name }) || fromRunnerToAll(message) || (concerns?.(message) ?? false)) };
   return { ...wake, messages: wake.messages.filter(message => {
     if (mentions(message.content, { memberId: "", name: "all" })) return true;
@@ -839,6 +847,9 @@ export function roomRules(input: { seat: AgentSpec; seats: readonly AgentSpec[];
     ] : input.messageRouting === "mentions-only" ? [
       "A message wakes only the teammates it names with @name, using the exact names from the roster; @all wakes everyone. A message that names nobody wakes nobody: it stays on the board for whoever reads it. When someone else must act on what you say, name them, or nobody will.",
       "Do not run `sharednet wait` or `sharednet watch`: end your turn when waiting; the runner supplies messages addressed to you.",
+    ] : input.messageRouting === "own" ? [
+      modules.routing?.tell ?? "A rule of this team's own decides whom a message wakes. A message that does not wake you is still in the Room: read it with `sharednet read`.",
+      "Do not run `sharednet wait` or `sharednet watch`: end your turn when waiting; the runner supplies the messages that wake you.",
     ] : self
       ? ["Do not run `sharednet wait` or `sharednet watch`: when your turn ends, the runner brings you whatever is said next."]
       : ["Do not run `sharednet wait` or `sharednet watch`: when your turn ends, you are woken with whatever is said next."]),
@@ -868,7 +879,8 @@ export function moduleHelp(seat: string, names: readonly string[], modules: Harn
     ...(modules.activityView === true ? [ACTIVITY_HELP] : modules.activityView === "runner" ? [RUNNER_VIEW_HELP] : modules.activityView === "board" ? [BOARD_VIEW_HELP] : []),
     ...(modules.taskBoard === "open" ? [TASK_BOARD_HELP] : []),
     ...topologyHelp(seat, names, modules.topology),
-    ...(modules.messageSchema === "sbar" ? [SBAR_HELP] : []),
+    ...(modules.recruit ? recruitHelp(modules.recruit, modules.recruitStart ?? names.length) : []),
+    ...(modules.messageSchema === "sbar" ? [SBAR_HELP] : typeof modules.messageSchema === "object" && modules.messageSchema.tell ? [modules.messageSchema.tell] : []),
     ...(modules.probe ? [PROBE_HELP] : []),
     ...(modules.workspaces ? [workspacesRule(modules.workspaces)].filter((rule): rule is string => rule !== null) : []),
   ];
@@ -1176,6 +1188,11 @@ export interface SeatRecord {
   tokens: number;
   usage: Usage;
   health: SeatHealth;
+  /** `--recruit`: who brought it in, for what, and when it came and left. */
+  recruited_by?: string;
+  task?: string;
+  joined_at?: string;
+  left_at?: string;
 }
 
 export interface GoalRunInput {
@@ -1304,6 +1321,7 @@ export async function runGoal(
   const sleep = dependencies.sleep ?? ((ms: number) => new Promise((resolveSleep) => setTimeout(resolveSleep, ms)));
   const checks = containerName(input.roomId);
   const containers = runContainers(input.roomId, plan.agents, input.modules?.workspaces?.kind);
+  const team = input.modules?.recruit ? new Team(plan.agents.length, input.modules.recruit) : null;
   const seatsDir = seatsFolder(plan.workspace);
   const volumeOf = (name: string) => seatVolume(input.roomId, name);
   const turnLimitSeconds = input.turnLimitMs === undefined ? null : Math.round(input.turnLimitMs / 1000);
@@ -1523,8 +1541,10 @@ export async function runGoal(
   };
 
   let ended = false;
+  /** `--recruit`: agents on their way in. */
+  const hiring = new Set<Promise<void>>();
   const slots = new TurnSlots(input.activeTurns);
-  const records: SeatRecord[] = plan.agents.map((agent) => ({
+  const newSeat = (agent: AgentSpec): SeatRecord => ({
     ...agent,
     member_id: null,
     session_id: null,
@@ -1533,7 +1553,8 @@ export async function runGoal(
     tokens: 0,
     usage: { input: 0, cached: 0, output: 0 },
     health: { failures: {}, failed_waits: 0, longest_failed_streak: 0, down_s: 0, undeclared_tools: {} },
-  }));
+  });
+  const records: SeatRecord[] = plan.agents.map(newSeat);
   /** A seat's usage: Codex reports the session's running total, Claude Code and Gemini each run's own. */
   const account = (seat: SeatRecord, usage: Usage | null, sessionTotal: boolean) => {
     if (!usage) return 0;
@@ -1568,7 +1589,7 @@ export async function runGoal(
       // For a tool of the goal's own: this seat is in a first turn apart, after others, and is to see what they found.
       ...(seat && comesAfter.has(seat.name) ? ["-e", "SHAREDNET_FIRST_TURN=relay"] : []),
       ...(seat && options.through !== undefined ? ["-e", `SHAREDNET_TURN_THROUGH=${options.through}`] : []),
-      ...(seat ? seatEnvironment(modules) : []),
+      ...(seat ? seatEnvironment(modules, seat.name, records) : []),
       ...(controls && input.taskGate ? ["-e", "SHAREDNET_TASK_GATE=1", "-e", `SHAREDNET_TASK_FILE=${controls.tasks}`, "-e", `SHAREDNET_TASK_AUDIT=${join(controls.root, "shell-blocks.tsv")}`, "-e", "SHAREDNET_TASK_PROFILE=/etc/profile.d/sharednet-task.sh"] : []),
       // Isolated, a seat holds a placeholder where its harness wants a key, and its requests go to the gateway, which signs them.
       ...(seat?.driver === "claude-code" && plan.claudeAuth
@@ -1598,6 +1619,7 @@ export async function runGoal(
   // --workspaces own: git runs in a container of its own, as the seats' user, on main (/main), every copy (/seats) and the one it merges in (/workspace).
   const ownWorkspaces = modules.workspaces?.kind === "own" ? modules.workspaces : null;
   const say = (line: string) => log(`goal: ${line}\n`);
+  const ownRouting = modules.routing ? new OwnRouting(modules.routing, () => records, say) : null;
   const gitsContainer = mergesContainer(input.roomId);
   const seatWorkspaces = ownWorkspaces
     ? new SeatWorkspaces((script) => exec(null, ["sh", "-c", script], { container: gitsContainer }), { main: MAIN_DIR, seats: SEATS_DIR, merges: CONTAINER_WORKSPACE }, { mergeCheck: ownWorkspaces.mergeCheck, now: () => dependencies.now().getTime(), run: runName, outside, sleep, mark: checkMark, writing, say })
@@ -1717,6 +1739,8 @@ export async function runGoal(
     }
   };
 
+  /** One Agent's container, home, sign-in and seat in the Room. Made in `setUp`, which knows how a seat reaches the Room. */
+  let seatUp: (seat: SeatRecord) => Promise<void>;
   /** The checks' container, then each Agent's container and seat; a start that fails closes the Room it opened. */
   const setUp = async () => {
     if (isolated) await startGateway();
@@ -1787,7 +1811,7 @@ export async function runGoal(
     };
 
     // Every seat: its own container, its own home, its own sign-in, its own seat in the Room.
-    for (const seat of records) {
+    seatUp = async (seat) => {
       if (seatWorkspaces) dependencies.signal?.throwIfAborted();
       const container = containerName(input.roomId, seat.name);
       const started = await startContainer(seat);
@@ -1858,7 +1882,8 @@ export async function runGoal(
         const made = await exec(seat, ["mkdir", "-p", paths.root]);
         if (made.code !== 0) throw localError("container_failed", "Could not create local task state.");
       }
-    }
+    };
+    for (const seat of records) await seatUp(seat);
     log(`goal: ${records.map((seat) => `${seat.name} (${seat.member_id})`).join(", ")} joined ${input.roomId}\n`);
   };
 
@@ -1958,7 +1983,7 @@ export async function runGoal(
 
     /** What the module slots add to a wake: what has been asked of the seat, and who is doing what. */
     const wakeContext = async (seat: SeatRecord, wake: WakeShape, passed: WakeShape["messages"] = []): Promise<string[]> => {
-      const parts: string[] = [];
+      const parts: string[] = team?.news(seat.name) ?? [];
       if (modules.messageSchema === "sbar") {
         const asked = renderRequests(requestsFor(wake.messages, seat));
         if (asked) parts.push(asked);
@@ -2049,11 +2074,18 @@ export async function runGoal(
       seat.health.down_s += Math.max(0, Math.round((dependencies.now().getTime() - since) / 1_000));
     };
     const relay = input.firstTurn === "relay" && !resume ? new Relay(records.map((seat) => seat.name)) : null;
+    /** `--recruit`: an agent that has left. Its home is copied out at the end like everyone's: a stopped container still has it. */
+    const departs = async (seat: SeatRecord) => {
+      if (seat.left_at !== undefined) return;
+      seat.left_at = dependencies.now().toISOString();
+      log(`goal: ${seat.name} has left\n`);
+      await docker(["stop", "--time", "1", containerName(input.roomId, seat.name)]);
+    };
     const seatLoop = async (seat: SeatRecord) => {
       const alone = apart(input.firstTurn) && records.length > 1 && !resume;
       // How many had the goal before this seat: those before it in a relay.
       const before = relay?.before(seat.name) ?? 0;
-      let prompt = openingPrompt({ seat, seats: records, roomType: input.roomType, roomId: input.roomId, goal: input.goal, goalSequence: input.goalSequence, until: input.until, mentionGate: input.mentionGate, taskGate: input.taskGate, messageRouting, turnPolicy, modules, ...selfLoop, ...(saidBy === "all" ? { saidBy } : {}), ...(board ? { claims } : {}), ...(alone ? { firstTurn: input.firstTurn } : {}) });
+      let prompt = openingPrompt({ seat, seats: team ? records.filter(({ name }) => !team.hasLeft(name)) : records, roomType: input.roomType, roomId: input.roomId, goal: input.goal, goalSequence: input.goalSequence, until: input.until, mentionGate: input.mentionGate, taskGate: input.taskGate, messageRouting, turnPolicy, modules, ...selfLoop, ...(saidBy === "all" ? { saidBy } : {}), ...(board ? { claims } : {}), ...(alone ? { firstTurn: input.firstTurn } : {}) });
       // `--first-turn alone`: the Room's opening waits until the seat has taken the goal by itself.
       let entering: string | null = null;
       if (alone) [entering, prompt] = [prompt, alonePrompt({ goal: input.goal, name: seat.name, before })];
@@ -2083,6 +2115,7 @@ export async function runGoal(
           prompt = again;
         } else prompt = opening;
       }
+      if (seat.recruited_by !== undefined) prompt = `${prompt}\n\n${recruitNote(seat.recruited_by, seat.task ?? "")}`;
       if (!taken) openingPromptHashes[seat.name] = sha256(prompt);
       let wake: WakeShape | null = null;
       /** The seat's prompt is the whole opening, and no turn has worked yet. */
@@ -2184,6 +2217,11 @@ export async function runGoal(
         }
         unopened = false;
         worksAgain();
+        if (team) {
+          // What it said in this very turn may be that it leaves.
+          await staff();
+          if (team.hasLeft(seat.name)) return departs(seat);
+        }
         if (entering !== null) {
           comesAfter.delete(seat.name);
           passOn();
@@ -2211,6 +2249,7 @@ export async function runGoal(
           const looks = board !== null && imperative !== null && restUntil === null && !rests(seat.name) ? ["--on", `after ${STALL_LOOK_S}s`] : [];
           const waited = await exec(seat, ["sharednet", "wait", "--on", "message", "--on", "closed", ...rest, ...looks, "--settle", "2s", "--ack", "manual", "--json"]);
           if (ended) return;
+          if (team?.hasLeft(seat.name)) return departs(seat);
           // A wait that fails (the service out of reach, an answer cut short) is tried again like a turn that fails.
           let raw: WakeShape | null = null;
           if (waited.code === 0) try { raw = JSON.parse(waited.stdout) as WakeShape; } catch { raw = null; }
@@ -2219,7 +2258,7 @@ export async function runGoal(
             continue;
           }
           if (raw.fired.includes("closed")) return;
-          const mine = raw.messages.filter((message) => (toldAlone.get(message.content.trim()) ?? seat.name) === seat.name);
+          const mine = raw.messages.filter((message) => (toldAlone.get(message.content.trim()) ?? seat.name) === seat.name && !(team && isStaffing(message.content)));
           if (mine.length < raw.messages.length) {
             // What the runner said to another seat alone.
             raw = { ...raw, messages: mine };
@@ -2237,7 +2276,13 @@ export async function runGoal(
             if (raw.wake_id) await exec(seat, ["sharednet", "ack", raw.wake_id, "--json"]);
             continue;
           }
-          wake = reachable(routeWake(raw, seat, records, messageRouting, boardView ? (message) => boardView.concerns(seat.name, message) : undefined), seat, records, modules.topology);
+          let concerns = boardView ? (message: WakeShape["messages"][number]) => boardView.concerns(seat.name, message) : undefined;
+          if (ownRouting) {
+            const mine = new Set<number>();
+            for (const message of raw.messages) if (records.some(({ name }) => name === message.sender?.name) && ((await ownRouting.wakes(message))?.includes(seat.name) ?? true)) mine.add(message.sequence);
+            concerns = (message) => mine.has(message.sequence);
+          }
+          wake = reachable(routeWake(raw, seat, records, messageRouting, concerns), seat, records, modules.topology);
           if (boardActsAreState) wake = withoutTaskActs(wake);
           if (rests(seat.name)) {
             const named = wake.messages.filter((message) => mentions(message.content, { memberId: seat.member_id ?? "", name: seat.name }));
@@ -2273,15 +2318,91 @@ export async function runGoal(
         prompt = (boardView ? [...context, ...told] : [...told, ...context]).join("\n\n");
       }
     };
-    const seats = records.map((seat) =>
+    const works = (seat: SeatRecord) =>
       seatLoop(seat).catch((error: unknown) => {
         log(`goal: ${seat.name} stopped (${error instanceof Error ? error.message : "error"})\n`);
       }).finally(() => {
         relay?.pass(seat.name);
         upAgain(seat);
         underWay.gone(seat.name);
-      }),
-    );
+      });
+
+    // --recruit: what the Room's log says of the team, taken up in the order it was said.
+    const teamLog = team ? new RoomLog(join(input.out, "room.ndjson")) : null;
+    const noted = (event: Record<string, unknown>) => appendFile(join(input.out, "team.ndjson"), `${JSON.stringify({ at: dependencies.now().toISOString(), ...event })}\n`);
+    /** Said for the record, and to one member when it has to do something about it. What fails to be said is only not said. */
+    const tellTeam = async (content: string, to?: string) => {
+      if (to) toldAlone.set(content, to);
+      await client.request("POST", `/rooms/${encodeURIComponent(input.roomId)}/owner-messages`, apiKey, { content, as: "runner" }).catch(() => undefined);
+    };
+    const bringIn = async (by: SeatRecord, task: string, sequence: number, name: string) => {
+      const seat: SeatRecord = { ...newSeat({ name, driver: by.driver, model: by.model }), recruited_by: by.name, task };
+      try {
+        await seatUp(seat);
+      } catch (error) {
+        const why = error instanceof Error ? error.message : "error";
+        team!.had -= 1;
+        await docker(["rm", "--force", containerName(input.roomId, name)]);
+        await noted({ event: "not_started", seat: name, by: by.name, sequence, why });
+        log(`goal: ${name}, asked for by ${by.name}, did not start: ${why}\n`);
+        return ended ? undefined : tellTeam(`@${by.name} nobody could be brought in for your message #${sequence}: the machine did not start another agent. Do it yourself, or ask again later.`, by.name);
+      }
+      if (ended) return;
+      seat.joined_at = dependencies.now().toISOString();
+      underWay.joins(name);
+      records.push(seat);
+      team!.joined(name, by.name, task);
+      seats.push(works(seat));
+      await noted({ event: "joined", seat: name, by: by.name, sequence, member_id: seat.member_id });
+      log(`goal: ${name} (${seat.member_id}) joined, brought in by ${by.name}\n`);
+      await tellTeam(`${TEAM_MARK} ${name} has joined, for ${by.name}'s message #${sequence}. ${team!.left} more can be brought in.`);
+    };
+    const takeStaffing = async () => {
+      for (const line of (await teamLog?.read()) ?? []) {
+        const asked = line.sequence > input.goalSequence ? staffingOf(line.content) : null;
+        const by = asked && records.find((seat) => seat.member_id !== null && seat.member_id === line.sender_instance_id);
+        if (!asked || !by || ended) continue;
+        const refuse = async (why: string, said: string) => {
+          await noted({ event: "refused", act: asked.act, by: by.name, sequence: line.sequence, why });
+          await tellTeam(`@${by.name} ${said}`, by.name);
+        };
+        if (asked.act === "retire") {
+          if (team!.hasLeft(by.name)) continue;
+          const here = () => records.filter((seat) => !team!.hasLeft(seat.name)).length;
+          // Somebody on the way in may still fail to start, and then nobody would be left: the last one here goes once they have come.
+          if (here() <= 1) await Promise.all(hiring);
+          if (ended) return;
+          if (here() <= 1) await refuse("last", "you are the last member and cannot leave. If the goal is met, say so; if not, carry on.");
+          else {
+            team!.leaves(by.name, asked.text);
+            await noted({ event: "leaves", seat: by.name, sequence: line.sequence });
+            // The Room's log may bring its message only when its turn is over and it waits: nothing would end that wait. In a turn, it leaves at the turn's end.
+            if (!busy.has(by.name)) await departs(by);
+          }
+        } else if (!asked.text) await refuse("no_task", `nobody was brought in: write after ${RECRUIT_MARK} what the new agent is to do.`);
+        else if (team!.left <= 0) await refuse("full", `nobody was brought in for your message #${line.sequence}: the team has had its ${team!.most} members. Do it yourself, or name a teammate who is free.`);
+        else {
+          team!.had += 1;
+          const name = nextName(by.driver, [...plan.agents.map((agent) => agent.name)]);
+          // Known by name before it is started, to whatever stops the run: Ctrl-C removes the containers of `plan.agents`.
+          plan.agents.push({ name, driver: by.driver, model: by.model });
+          containers.push(containerName(input.roomId, name));
+          const coming = bringIn(by, asked.text, line.sequence, name).catch((error: unknown) => log(`goal: ${name} could not be brought in (${error instanceof Error ? error.message : "error"})\n`)).finally(() => hiring.delete(coming));
+          hiring.add(coming);
+        }
+      }
+    };
+    let staffing = Promise.resolve();
+    /** One at a time, so that a message is taken up once. */
+    const staff = () => (staffing = staffing.then(takeStaffing).catch((error: unknown) => log(`goal: the team's changes were not read (${error instanceof Error ? error.message : "error"})\n`)));
+    const staffLoop = async () => {
+      while (team && !ended) {
+        await staff();
+        if (!ended) await sleep(STAFF_EVERY_MS);
+      }
+    };
+    const seats = records.map(works);
+    const recruiting = staffLoop();
     const committing = ownWorkspaces?.mergeOn === "commit" ? mergeCommits() : null;
     const probing = probeLoop().catch((error: unknown) => {
       log(`goal: the probe stopped (${error instanceof Error ? error.message : "error"})\n`);
@@ -2375,6 +2496,10 @@ export async function runGoal(
     await stopChecks();
     if (seatWorkspaces) await stopRunning(probeMark);
     // Stopping the containers ends every turn and every wait still running; with copies of their own, that of the runner's git stays for the last merges.
+    // Nobody comes any more; whoever was on the way in is waited for, so that nothing is started behind the clean-up.
+    await recruiting;
+    await staffing;
+    await Promise.all(hiring);
     const seatsOnly = records.map((seat) => containerName(input.roomId, seat.name));
     await docker(["stop", "--time", broken ? "1" : "5", ...(seatWorkspaces ? seatsOnly : containers)]);
     await finishing(Promise.all(seats));
@@ -2553,6 +2678,7 @@ export async function runGoal(
   } finally {
     ended = true;
     slots.open();
+    await Promise.all(hiring);
     await docker(["rm", "--force", ...containers]);
     if (isolated) {
       await docker(["rm", "--force", names.gateway]);

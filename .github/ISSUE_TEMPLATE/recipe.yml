@@ -1,0 +1,38 @@
+name: Share a recipe
+description: A set of options that worked well together, or one that did not.
+title: "Recipe: "
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: We turn good ones into a page in docs/recipes with your name on it. Please leave out keys, invites and private messages.
+  - type: textarea
+    id: command
+    attributes:
+      label: The command
+      placeholder: sharednet goal run TASK.md --agent codex --agent codex --loop self …
+      render: sh
+    validations:
+      required: true
+  - type: textarea
+    id: goal
+    attributes:
+      label: What was the goal, and which models ran?
+    validations:
+      required: true
+  - type: textarea
+    id: saw
+    attributes:
+      label: What did you see?
+      description: The result, what you compared it with, and how many runs of each. One run is fine; say so.
+    validations:
+      required: true
+  - type: textarea
+    id: did-not-help
+    attributes:
+      label: What did not help?
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: What `npm ls -g sharednet` says, or the version that npx used

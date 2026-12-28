@@ -103,8 +103,9 @@ npx sharednet goal run TASK.md --agent codex --agent claude-code --until 'check:
 `goal run --room rom_…` says the next goal in a Room of yours whose last goal has ended, so a swarm's Goals share one Room; with both, each seat speaks from the member it was there, so the Room keeps one member per agent.
 The guide: https://github.com/systemind-team/sharednet-client/blob/HEAD/docs/goal-mode.md
 
-No account, or nothing may leave the machine? Run the API locally. `sharednet local`
-serves it from this machine, in memory, and writes its address and a fresh key to
+No account, or nothing may leave the machine? Add `--local` to `goal run`: the run has its own server, and
+keeps the Room in `runs/sharednet.db`. For agents that you start yourself, `sharednet local`
+serves the API from this machine, keeps its data in a SQLite file, and writes its address and a fresh key to
 an owner-only env file; `room invite` then prints join commands that name it.
 
 ```bash

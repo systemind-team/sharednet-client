@@ -1,12 +1,16 @@
 // @vitest-environment node
-import { describe, expect, it } from "vitest";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
 import type { Task } from "../board-controls.ts";
 import { moduleHelp, openingPrompt } from "../goal-run.ts";
 import { DEFAULT_MODULES, describeModules, isDefaultModules, seatEnvironment, type HarnessModules } from "./index.ts";
 import { parseProbe, probeMessage } from "./information.ts";
 import { isDirected, parseMessageSchema, recommendationOf, renderRequests, requestsFor, sbarMissing, sbarRefusal } from "./protocol.ts";
 import { closestHeldTask, duplicateRefusal, parseTaskJudge, renderActivity, titleOverlap } from "./state.ts";
-import { crossesIslands, islandsOf, parseTopology, reachable, topologyHelp } from "./topology.ts";
+import { crossesIslands, drawTopology, islandsOf, parseTopology, reachable, reachesOf, topologyHelp } from "./topology.ts";
 
 const task = (title: string, owner: string, status: Task["status"] = "claimed"): Task => ({ key: title.toLowerCase().replace(/\s/gu, ""), title, owner, owner_name: owner, status, claim_sequence: 1 });
 
@@ -121,5 +125,64 @@ describe("the slots together", () => {
     expect(moduleHelp("a", ["a", "b"], DEFAULT_MODULES)).toEqual([]);
     const withAll = openingPrompt({ ...input, modules: all });
     for (const marker of ["--distinct", "who is doing what", "island 1", "SBAR", "[probe]"]) expect(withAll).toContain(marker);
+  });
+});
+
+describe("a topology of one's own", () => {
+  const seats = ["a", "b", "c", "d", "e"].map((name) => ({ name, model: name === "a" ? "strong" : null, member_id: `i_${name}` }));
+  const dirs: string[] = [];
+  afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true }); });
+  const program = async (name: string, text: string, mode = 0o644) => {
+    const dir = await mkdtemp(join(tmpdir(), "sharednet-topology-"));
+    dirs.push(dir);
+    await writeFile(join(dir, name), text, { mode });
+    return (given = `./${name}`) => drawTopology(parseTopology(given), seats, dir);
+  };
+
+  it("does with a few lines of Python what islands:2 does from the inside", async () => {
+    const draw = await program("isles.py", `import json, sys
+names, k = [a["name"] for a in json.load(sys.stdin)["team"]], int(sys.argv[1])
+print(json.dumps({"reaches": {n: [m for j, m in enumerate(names) if j % k == i % k and m != n] for i, n in enumerate(names)}}))
+`);
+    const own = await draw("./isles.py:2"), built = parseTopology("islands:2"), names = seats.map(({ name }) => name);
+    expect(reachesOf(names, own)).toEqual(reachesOf(names, built));
+    const said = ["plain", "[share] accepted", "@a look", "@d and @e look"];
+    const messages = [null, ...names].flatMap((from, at) => said.map((content, n) => ({ sequence: at * 10 + n, content, sender: from ? { member_id: `i_${from}`, name: from } : { name: "runner" } })));
+    for (const seat of seats) expect(reachable({ messages }, seat, seats, own)).toEqual(reachable({ messages }, seat, seats, built));
+  });
+
+  it("runs any executable program, with the team on standard input and none of the keys here", async () => {
+    process.env.TOPOLOGY_TEST_KEY = "secret";
+    try {
+      const draw = await program("mine", `#!/bin/sh
+team=$(cat)
+case "$team" in *'"name":"a","model":"strong"'*) ;; *) echo "no team" >&2; exit 1;; esac
+[ -z "$TOPOLOGY_TEST_KEY" ] || { echo "a key" >&2; exit 1; }
+echo '{"tell":"a leads.","reaches":{"a":["e","b","a"],"b":[],"c":["a"],"d":["a"],"e":["a"]}}'
+`, 0o755);
+      const own = await draw();
+      expect(own).toMatchObject({ kind: "own", own: { program: "./mine", argument: null }, reaches: { a: ["b", "e"], b: [], c: ["a"], d: ["a"], e: ["a"] } });
+      const help = (seat: string) => topologyHelp(seat, seats.map(({ name }) => name), own).join(" ");
+      expect(help("a")).toContain("What you say reaches b, e; you hear c, d, e.");
+      expect(help("b")).toContain("What you say reaches nobody; you hear a.");
+      expect(help("b")).toContain("a leads.");
+      expect(help("e")).toContain("What you say reaches a, and you hear the same.");
+      expect(help("e")).toContain("whom each one reaches: a → b, e; b → nobody; c → a; d → a; e → a.");
+      expect(describeModules({ ...DEFAULT_MODULES, topology: own }).topology).toEqual({ program: "./mine", tell: "a leads.", sha256: expect.stringMatching(/^[0-9a-f]{64}$/u), reaches: (own as { reaches: unknown }).reaches });
+    } finally { delete process.env.TOPOLOGY_TEST_KEY; }
+  });
+
+  it("says what is wrong with a program before a Room opens", async () => {
+    const says = async (text: string, name = "t.py", given?: string) => (await program(name, text))(given).then(() => "nothing", (error: Error) => error.message);
+    expect(await says("print('hello')")).toContain("it has to print a JSON object, and printed: hello");
+    expect(await says("import json\njson.loads('')")).toMatch(/it failed: .*Expecting value/u);
+    expect(await says(`print('{"reaches":{"a":["b"],"b":[],"c":[]}}')`)).toContain("it says nothing about d, e");
+    expect(await says(`print('{"reaches":{"a":["z"],"b":[],"c":[],"d":[],"e":[]}}')`)).toContain('"z" is not on the team: a, b, c, d, e');
+    expect(await says(`print('{"reaches":{"a":"b"}}')`)).toContain("a needs a list of names");
+    expect(await says("print('[]')")).toContain("it has to print a JSON object");
+    expect(await says("print('{}')")).toContain('such as {"reaches": {"a": ["b"]}}, and it answered {}');
+    expect(await says("x", "t.rb")).toContain("--topology ./t.rb: it is not executable (chmod +x)");
+    expect(await says("x", "t.py", "./other.py:3")).toContain("--topology ./other.py: there is no such file");
+    expect(() => parseTopology("tree.py")).toThrow(/given by its path, as in \.\/tree\.py/u);
   });
 });

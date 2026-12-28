@@ -31,7 +31,7 @@ studies change one or two of them.
 `--mention-gate` also sets the routing to `mentions` unless `--message-routing`
 says otherwise. On teams of two to four agents, with 30 runs per arm in each
 domain, it cut delivery incidents from 61 to 32 in research and from 90 to 46 in
-coding. The scores did not rise with it. [Harness modules](../harness-modules.md) describes every option.
+coding. The scores did not rise with it. [Modules](../modules/README.md) describes every option.
 
 ## Reproduce the runs
 

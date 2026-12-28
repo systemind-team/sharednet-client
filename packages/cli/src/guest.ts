@@ -8,7 +8,7 @@ import { compiledPrompt, type CompiledState } from "./compiled.ts";
 import { clearPendingReply, readPendingReply, writePendingReply, type PendingReply } from "./reply-outbox.ts";
 import { addTask, claimTask, controlEvent, controlPaths, latestForeignTaskSequence, noteRead, noteTasks, noteTasksSeen, pendingMentions, projectTasks, readMark, readThrough, recentTasks, taskMessage, type BoardMessage, type TaskAct } from "./board-controls.ts";
 import { withControlLock } from "./control-lock.ts";
-import { isDirected, sbarMissing, sbarRefusal } from "./modules/protocol.ts";
+import { isDirected, refusedByOwn, sbarMissing, sbarRefusal } from "./modules/protocol.ts";
 import { closestHeldTask, duplicateRefusal } from "./modules/state.ts";
 import { BOARD_JSON } from "./modules/board-view.ts";
 import { boardNews, itemTitle, overlapping, readBoard, seatName, type BoardSeen } from "./modules/board-news.ts";
@@ -1164,9 +1164,15 @@ async function say(args: string[], dependencies: GuestDependencies): Promise<unk
   const content = parsed.positionals[0] === "-" ? (await (dependencies.stdin ?? readStdin)()).replace(/\r?\n$/, "") : parsed.positionals[0]!;
   if (!content.trim()) throw localError("invalid_arguments", `Nothing was posted: stdin held no message. ${SAY_USAGE}`);
   // The protocol slot (modules/protocol.ts): under SBAR, a message to a named teammate is a handoff.
-  if (dependencies.env.SHAREDNET_MESSAGE_SCHEMA === "sbar" && isDirected(content)) {
+  const schema = dependencies.env.SHAREDNET_MESSAGE_SCHEMA;
+  if (schema === "sbar" && isDirected(content)) {
     const missing = sbarMissing(content);
     if (missing.length > 0) throw localError("sbar_required", sbarRefusal(missing));
+  }
+  // Or a form of the team's own (`--message-schema ./handoff.py`).
+  if (schema?.startsWith("{")) {
+    const why = await refusedByOwn(schema, content, (line) => dependencies.stderr?.(line));
+    if (why !== null) throw localError("message_refused", `Nothing was posted. ${why}`);
   }
   const option = stringOption(parsed, "reply-to");
   if (option !== undefined && option !== "none" && !/^msg_[A-Za-z0-9]{10}$/.test(option)) {

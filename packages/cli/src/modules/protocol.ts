@@ -12,16 +12,66 @@
  *    `sharednet say` refuses a directed message without them and shows the template. Messages
  *    to nobody or to @all stay free. Each wake then lists what has been asked of the woken seat:
  *    the R: part of every directed message to it.
+ *  - a file of your own (`./handoff.py`, see own.ts): asked with the team, it answers {"tell": "the form, for the agents"};
+ *    asked about a message, before it is posted, it answers {} or {"refuse": "why, for the agent that wrote it"}. The
+ *    agent's own `sharednet say` asks it, so nothing that it refuses is ever in the Room.
  */
+import { readFileSync } from "node:fs";
+import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+
 import { localError } from "../errors.ts";
 import { mentions } from "../triggers.ts";
+import { askOwn, findOwn, isOwn, tellOf, wrong, type OwnModule, type Teammate } from "./own.ts";
 
-export type MessageSchema = "free" | "sbar";
+export type MessageSchema = "free" | "sbar" | OwnSchema;
+/** `code`: the file itself, which goes to each seat in its environment, as a seat's container has none of this machine's files. */
+export interface OwnSchema extends OwnModule { code: string }
+const CODE_LIMIT = 64 * 1024;
 
-export function parseMessageSchema(raw: string | undefined): MessageSchema {
+export function parseMessageSchema(raw: string | undefined): "free" | "sbar" {
   if (raw === undefined || raw === "free") return "free";
   if (raw === "sbar") return "sbar";
-  throw localError("invalid_arguments", "--message-schema is free or sbar.");
+  throw localError("invalid_arguments", "--message-schema is free, sbar, or a file of your own, given by its path, as in ./handoff.py.");
+}
+
+const refusalOf = (own: OwnModule, answer: Record<string, unknown>): string | null => {
+  if (answer.refuse === undefined || answer.refuse === null || answer.refuse === false) return null;
+  if (typeof answer.refuse !== "string" || !answer.refuse.trim()) throw wrong(own, "refuse has to be text: why, and what to write instead.");
+  return answer.refuse.trim();
+};
+
+/** `--message-schema`: a built-in name, or a file, which is asked what to tell the agents and tried on a message before the Room opens. */
+export async function openMessageSchema(raw: string | undefined, team: readonly Teammate[], cwd: string): Promise<MessageSchema> {
+  if (!isOwn(raw)) return parseMessageSchema(raw);
+  const own = findOwn("--message-schema", raw, cwd), code = readFileSync(own.file);
+  if (code.length > CODE_LIMIT) throw wrong(own, "it is longer than 64 KB, and it goes to every agent's container.");
+  own.tell = tellOf(own, await askOwn(own, { team }));
+  refusalOf(own, await askOwn(own, { team, message: { from: team[0]!.name, text: "Hello." } }));
+  return { ...own, code: code.toString("base64") };
+}
+
+/** What a seat's own `sharednet say` needs to ask it. */
+export const schemaForSeat = (own: OwnSchema, from: string, team: readonly Teammate[]): string =>
+  JSON.stringify({ program: own.program, argument: own.argument, code: own.code, from, team: team.map(({ name, model }) => ({ name, model })) });
+
+/** In a seat's container: why the message may not be posted, or null. A file that fails there refuses nothing, and says so. */
+export async function refusedByOwn(raw: string, text: string, warn: (line: string) => void): Promise<string | null> {
+  const given = JSON.parse(raw) as { program: string; argument: string | null; code: string; from: string; team: Teammate[] };
+  const folder = await mkdtemp(join(tmpdir(), "sharednet-schema-"));
+  try {
+    const file = join(folder, basename(given.program));
+    await writeFile(file, Buffer.from(given.code, "base64"));
+    await chmod(file, 0o700);
+    const own: OwnModule = { flag: "--message-schema", program: given.program, argument: given.argument, file, sha256: "", tell: null };
+    return refusalOf(own, await askOwn(own, { team: given.team, message: { from: given.from, text } }));
+  } catch (error) {
+    warn(`The message was posted without its check: ${error instanceof Error ? error.message : "error"}\n`);
+    return null;
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 }
 
 const PARTS = [

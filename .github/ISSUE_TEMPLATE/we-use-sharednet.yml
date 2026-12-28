@@ -1,0 +1,17 @@
+name: We use SharedNet
+description: You use SharedNet at a company or in a product. The license does not ask you to say so; we would love to know.
+title: "In use: "
+body:
+  - type: markdown
+    attributes:
+      value: This issue is public. Write only what may be public.
+  - type: input
+    id: who
+    attributes:
+      label: Who are you?
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What do you use it for, and what would make it better for you?

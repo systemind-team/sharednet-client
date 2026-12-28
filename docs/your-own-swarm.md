@@ -192,7 +192,7 @@ text, but not what your agents wrote, so share only what you would publish.
 
 ## Trying it without the hosted service
 
-`sharednet local` serves the same API on this machine, in memory
+`sharednet local` serves the same API on this machine, in a SQLite file
 ([local-server.md](local-server.md)). Source its env file and every step above works
 against it, the goal included. In sharednet 0.1.17 and earlier, its key had no account
 behind it, so `goal start` there created the Room and then refused the goal

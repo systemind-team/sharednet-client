@@ -34,7 +34,8 @@ async function writeResponse(response: Response, target: ServerResponse): Promis
   target.end(Buffer.from(await response.arrayBuffer()));
 }
 
-export function createSharedNetDevServer(store?: SharedNetRepository, options: HandlerOptions = {}) {
+/** `saved` is waited for before any answer leaves: what a caller has been told is then on disk. When it fails, the answer is a 500. */
+export function createSharedNetDevServer(store?: SharedNetRepository, options: HandlerOptions = {}, saved?: () => Promise<void>) {
   return createServer(async (incoming, outgoing) => {
     try {
       const host = incoming.headers.host ?? "127.0.0.1";
@@ -45,7 +46,9 @@ export function createSharedNetDevServer(store?: SharedNetRepository, options: H
         headers: requestHeaders(incoming),
         ...(body ? { body: new Uint8Array(body) } : {}),
       });
-      await writeResponse(await handleRequest(request, store, options), outgoing);
+      const response = await handleRequest(request, store, options);
+      await saved?.();
+      await writeResponse(response, outgoing);
     } catch {
       await writeResponse(
         new Response(

@@ -18,15 +18,19 @@ import { assertGoalRunHarnessAgentCount, getHarnessModeSpec, resolveGoalRunHarne
 import { parseDuration } from "./triggers.ts";
 import { isDefaultModules, type HarnessModules } from "./modules/index.ts";
 import { parseProbe } from "./modules/information.ts";
-import { parseMessageSchema } from "./modules/protocol.ts";
+import { isOwn } from "./modules/own.ts";
+import { openMessageSchema, parseMessageSchema } from "./modules/protocol.ts";
+import { openRouting } from "./modules/routing.ts";
 import { parseActivityView, parseTaskBoard, parseTaskJudge } from "./modules/state.ts";
 import { parseWorkspaces } from "./modules/workspaces.ts";
 import { agentsReach, shellIn, workspaceFits } from "./modules/workspace-fits.ts";
 import { parseRoster } from "./modules/team.ts";
 import { parseClaims } from "./modules/standing.ts";
-import { parseTopology } from "./modules/topology.ts";
+import { parseRecruit } from "./modules/recruit.ts";
+import { drawTopology, parseTopology, reachesOf } from "./modules/topology.ts";
 import { refreshIfNeeded, registerInstance, resolveApiKey, savedSessions, selectSession } from "./session.ts";
 import { deleteSession, getStoragePaths, type StoragePaths, type StoredSession } from "./storage.ts";
+import type { LocalRun } from "./local.ts";
 import type { ProcessProbe } from "./process-identity.ts";
 import type { WakeServiceControl } from "./serve-service.ts";
 import type { CheckOptions, CheckResult, SeatWake, TurnRunner } from "./wake-driver.ts";
@@ -147,6 +151,7 @@ const optionValueNames = new Set([
   "turn-limit",
   "active-turns",
   "agent-user",
+  "agents",
   "model-api",
   "turn-policy",
   "loop",
@@ -161,6 +166,7 @@ const optionValueNames = new Set([
   "type",
   "host",
   "port",
+  "db",
   "reasoning-effort",
   "claude-effort",
   "context-window",
@@ -168,6 +174,7 @@ const optionValueNames = new Set([
   "task-judge",
   "task-board",
   "roster",
+  "recruit",
   "topology",
   "message-schema",
   "probe",
@@ -181,7 +188,7 @@ const optionValueNames = new Set([
   "earlier-rooms",
   "room",
 ]);
-const booleanOptionNames = new Set(["new", "private", "quiet-checks", "mention-gate", "task-gate", "isolate"]);
+const booleanOptionNames = new Set(["new", "private", "quiet-checks", "mention-gate", "task-gate", "isolate", "local", "memory"]);
 /** Options that stand alone or take a value after `=`: `--activity-view`, `--activity-view=runner`. */
 const optionalValueNames = new Set(["activity-view"]);
 
@@ -380,7 +387,7 @@ async function withRunnerSession<T>(
   const paths = getStoragePaths(dependencies.env);
   const [only, ...others] = await savedSessions(paths, baseUrl);
   if (only && others.length === 0) {
-    // Refused is forgotten: `sharednet local` keeps its sessions in memory, so one saved before a restart is gone.
+    // Refused is forgotten: `sharednet local --memory` forgets its sessions, so one saved before a restart is gone.
     const live = await refreshIfNeeded(new ApiClient(baseUrl, dependencies.fetch), paths, only, dependencies.now()).catch((error: unknown) => {
       if (error instanceof CliError && error.exitCode === 3) return null;
       throw error;
@@ -627,8 +634,31 @@ async function goalCommand(
   dependencies: ResolvedDependencies,
 ): Promise<unknown> {
   const parsed = parseArguments(commandArgs);
-  if (action === "run") return goalRunCommand(parsed, globals, dependencies);
+  if (action === "run") {
+    if (parsed.options.get("local") !== true) return goalRunCommand(parsed, globals, dependencies);
+    if (globals.sessionId !== undefined) throw localError("invalid_option", "--session names a seat saved on this machine; a --local run uses none, so leave it out.");
+    // The server loads only for this option, so every other command starts as fast as before.
+    const { LocalRun } = await import("./local.ts");
+    const local = new LocalRun(resolvePathFrom(dependencies.cwd, option(parsed, "workspace") ?? "."), dependencies.stderr);
+    try {
+      return await goalRunCommand(parsed, globals, dependencies, local);
+    } finally {
+      await local.end();
+    }
+  }
   if (action === "serve-demo") return goalServeDemoCommand(parsed, globals, dependencies);
+  if (action === "topology") {
+    // Who hears whom, before a run costs anything: `goal topology ./tree.py --agent codex:gpt-6-luna …`, or just how many.
+    assertOnlyOptions(parsed, ["agent", "agents"]);
+    assertPositionals(parsed, 1);
+    const count = Number(option(parsed, "agents") ?? 4);
+    if (!Number.isSafeInteger(count) || count < 1 || count > 1_000) throw localError("invalid_arguments", "--agents is how many agents to try it with, 1 to 1000.");
+    const team = parseAgents(parsed.repeated.get("agent") ?? Array.from({ length: count }, () => "codex"));
+    const topology = await drawTopology(parseTopology(parsed.positionals[0]), team, dependencies.cwd);
+    const reaches = reachesOf(team.map(({ name }) => name), topology), width = Math.max(...team.map(({ name }) => name.length));
+    if (globals.json) return { reaches };
+    return { hook: true, lines: [`${"What is said by".padEnd(width)}  reaches`, ...Object.entries(reaches).map(([name, reached]) => `${name.padEnd(Math.max(width, 15))}  ${reached.join(", ") || "nobody"}`)] };
+  }
   if (action === "start") {
     assertOnlyOptions(parsed, ["name", "description", "with", "until", "type"]);
     assertPositionals(parsed, 1);
@@ -719,8 +749,8 @@ export async function sayNextGoal(client: ApiClient, apiKey: string, runnerToken
   return startGoal(client, apiKey, roomId, content, until).catch(refuse);
 }
 
-async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments, dependencies: ResolvedDependencies): Promise<unknown> {
-  assertOnlyOptions(parsed, ["agent", "until", "workspace", "out", "name", "image", "agent-user", "isolate", "model-api", "check-every", "quiet-checks", "web-search", "turn-limit", "active-turns", "turn-policy", "loop", "rest", "said-by", "first-turn", "claims", "seats", "type", "mention-gate", "task-gate", "message-routing", "harness-mode", "reasoning-effort", "claude-effort", "context-window", "compact-at", "task-judge", "task-board", "roster", "activity-view", "topology", "message-schema", "probe", "probe-every", "workspaces", "merge-check", "hand-in-check", "merge-on", "disallow-tools", "resume-from", "earlier-rooms", "room"]);
+async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments, dependencies: ResolvedDependencies, local?: LocalRun): Promise<unknown> {
+  assertOnlyOptions(parsed, ["agent", "until", "workspace", "out", "name", "image", "agent-user", "isolate", "model-api", "check-every", "quiet-checks", "web-search", "turn-limit", "active-turns", "turn-policy", "loop", "rest", "said-by", "first-turn", "claims", "seats", "type", "mention-gate", "task-gate", "message-routing", "harness-mode", "reasoning-effort", "claude-effort", "context-window", "compact-at", "task-judge", "task-board", "roster", "recruit", "activity-view", "topology", "message-schema", "probe", "probe-every", "workspaces", "merge-check", "hand-in-check", "merge-on", "disallow-tools", "resume-from", "earlier-rooms", "room", "local"]);
   const requestedType = roomType(parsed);
   const namedMode = option(parsed, "harness-mode");
   const turnPolicy = option(parsed, "turn-policy") ?? "legacy";
@@ -760,8 +790,9 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   }
   const harnessMode = namedMode === undefined ? undefined : resolveGoalRunHarnessMode(namedMode);
   const type = harnessMode ? "board" : requestedType;
-  const manualMessageRouting = option(parsed, "message-routing") as MessageRouting | undefined;
-  if (manualMessageRouting !== undefined && !["broadcast", "mentions", "mentions-only", "board"].includes(manualMessageRouting)) throw localError("invalid_arguments", "--message-routing must be broadcast, mentions, mentions-only or board.");
+  const givenRouting = option(parsed, "message-routing"), givenSchema = option(parsed, "message-schema");
+  const manualMessageRouting = (isOwn(givenRouting) ? "own" : givenRouting) as MessageRouting | undefined;
+  if (givenRouting !== undefined && !isOwn(givenRouting) && !["broadcast", "mentions", "mentions-only", "board"].includes(givenRouting)) throw localError("invalid_arguments", "--message-routing must be broadcast, mentions, mentions-only or board, or a file of your own, given by its path, as in ./route.py.");
   const mentionGate = harnessMode?.profile.mention_gate ?? (parsed.options.get("mention-gate") === true);
   const taskGate = harnessMode?.profile.task_gate ?? (parsed.options.get("task-gate") === true);
   const messageRouting = harnessMode?.profile.message_routing ?? manualMessageRouting;
@@ -775,14 +806,15 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
     roster: parseRoster(option(parsed, "roster")),
     taskBoard: parseTaskBoard(option(parsed, "task-board")),
     topology: parseTopology(option(parsed, "topology")),
-    messageSchema: parseMessageSchema(option(parsed, "message-schema")),
+    // A file of somebody's own is opened below, once the team is known.
+    messageSchema: isOwn(givenSchema) ? "free" : parseMessageSchema(givenSchema),
     probe: parseProbe(option(parsed, "probe"), parsed.options.has("probe-every") ? parseDuration(option(parsed, "probe-every"), "--probe-every") : undefined),
     workspaces: parseWorkspaces(option(parsed, "workspaces"), option(parsed, "merge-check"), option(parsed, "hand-in-check"), option(parsed, "merge-on")),
   };
-  if (!isDefaultModules(modules) && namedMode !== undefined) {
+  if ((!isDefaultModules(modules) || isOwn(givenSchema)) && namedMode !== undefined) {
     throw localError("invalid_arguments", "--harness-mode fixes a frozen treatment; the module options are not part of one yet.");
   }
-  if (!isDefaultModules(modules) && type === "compiled") {
+  if ((!isDefaultModules(modules) || isOwn(givenSchema)) && type === "compiled") {
     throw localError("invalid_arguments", "The module options are for plain board Rooms.");
   }
   // The board view keeps the open board; board routing routes by it.
@@ -791,10 +823,23 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   if (parsed.positionals.length !== 1) {
     throw localError(
       "invalid_arguments",
-      "Usage: sharednet goal run <goal file> [--type board|compiled] --agent codex[:model][=<seat name>] [--agent claude-code|gemini[:model][=<seat name>]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--active-turns <n>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--first-turn room|alone|relay] [--said-by any|all [--claims standing|literal]] [--seats guests|own] [--reasoning-effort none|minimal|low|medium|high|xhigh|max] [--claude-effort low|medium|high|xhigh|max] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--activity-view[=runner|board]] [--topology all|islands:<K>] [--message-schema free|sbar] [--probe <command> [--probe-every 5m]] [--workspaces shared|own [--merge-check <command>] [--hand-in-check <command>] [--merge-on turn|commit]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
+      "Usage: sharednet goal run <goal file> [--local] [--type board|compiled] --agent codex[:model][=<seat name>] [--agent claude-code|gemini[:model][=<seat name>]]... --until <trigger> [--until ...] [--workspace <dir>] [--out <dir>] [--name <name>] [--image <image>] [--agent-user <user>] [--isolate] [--model-api <url>] [--check-every 1m] [--quiet-checks] [--web-search live|off] [--turn-limit <duration>] [--active-turns <n>] [--turn-policy legacy|cooperative-v1] [--loop wake|self [--rest 2m]] [--first-turn room|alone|relay] [--said-by any|all [--claims standing|literal]] [--seats guests|own] [--reasoning-effort none|minimal|low|medium|high|xhigh|max] [--claude-effort low|medium|high|xhigh|max] [--context-window <tokens>] [--compact-at <tokens>] [--harness-mode research/<mode>@1|runtime/serve-first@1|runtime/serve-all@1 | --mention-gate/--task-gate/--message-routing broadcast|mentions|mentions-only|board|./<file>] [--task-judge off|lexical] [--task-board off|open] [--roster names|models] [--recruit <most members in all>] [--activity-view[=runner|board]] [--topology all|islands:<K>|./<file>] [--message-schema free|sbar|./<file>] [--probe <command> [--probe-every 5m]] [--workspaces shared|own [--merge-check <command>] [--hand-in-check <command>] [--merge-on turn|commit]] [--disallow-tools <Tool,Tool>] [--resume-from <record dir> [--earlier-rooms <file>]] [--room <room id>]",
     );
   }
   const agents = parseAgents(parsed.repeated.get("agent") ?? []);
+  const recruit = parseRecruit(option(parsed, "recruit"), agents.length);
+  if (recruit !== null) {
+    // Each of these is worked out for the team a run starts with. Which of them a growing team needs is decided when one does.
+    const fixed = ["harness-mode", "topology", "activity-view", "said-by", "claims", "first-turn", "resume-from", "room", "turn-policy", "task-gate"].filter((name) => parsed.options.has(name));
+    if (modules.workspaces?.kind === "own") fixed.push("workspaces own");
+    if (type === "compiled") fixed.push("type compiled");
+    if (fixed.length) throw localError("invalid_arguments", `--recruit does not go with ${fixed.map((name) => `--${name}`).join(", ")} yet.`);
+    Object.assign(modules, { recruit, recruitStart: agents.length });
+  }
+  // Files of somebody's own answer before the Room opens: a mistake in one costs no model call.
+  modules.topology = await drawTopology(modules.topology, agents, dependencies.cwd);
+  if (isOwn(givenSchema)) modules.messageSchema = await openMessageSchema(givenSchema, agents, dependencies.cwd);
+  if (isOwn(givenRouting)) modules.routing = await openRouting(givenRouting, agents, dependencies.cwd);
   // Claude Code tools kept from the Claude Code seats; Codex has no such list, so a run without a Claude Code seat refuses it.
   const disallowedTools = parseDisallowedTools(option(parsed, "disallow-tools"));
   if (disallowedTools.length > 0 && !agents.some((agent) => agent.driver === "claude-code")) {
@@ -899,14 +944,15 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   }
   await preflightGoalOutput(outputRoot);
   const checkEveryMs = parsed.options.has("check-every") ? parseDuration(option(parsed, "check-every"), "--check-every") : 60_000;
-  const baseUrl = resolveBaseUrl(dependencies.env.SHAREDNET_BASE_URL);
-  const apiKey = await resolveApiKey(dependencies.env, getStoragePaths(dependencies.env), baseUrl);
+  // With --local neither the environment's service nor a saved login is looked at.
+  const hosted = local ? null : resolveBaseUrl(dependencies.env.SHAREDNET_BASE_URL);
+  const account = hosted === null ? null : { baseUrl: hosted, apiKey: await resolveApiKey(dependencies.env, getStoragePaths(dependencies.env), hosted) };
   // With copies of their own, the first Ctrl-C ends the run in order, and what runs in Docker is not to be cut off by it.
   const layout = modules.workspaces?.kind ?? "shared";
   const docker = dependencies.docker ?? dockerRunner(dependencies.env, layout !== "shared");
   let gitIgnore: string | null = null;
   // The run's own, wherever in the workspace they lie: with copies of their own, no part of the team's work.
-  const files = [resolvePathFrom(dependencies.cwd, parsed.positionals[0]!), ...(earlierRooms === undefined ? [] : [join(workspace, earlierRooms)])];
+  const files = [resolvePathFrom(dependencies.cwd, parsed.positionals[0]!), ...(earlierRooms === undefined ? [] : [join(workspace, earlierRooms)]), ...(local?.files ?? [])];
   if (layout !== "shared") {
     // Said before an image is built or a Room is opened.
     const there = await seatsThere(workspace, docker);
@@ -936,7 +982,9 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
   const reach = layout === "shared" ? null : await agentsReach(workspace, { image: plan.image, user: plan.agentUser ?? AGENT_USER }, docker, shellIn(workspace, dependencies.env));
   for (const note of reach?.notes ?? []) dependencies.stderr(`goal: ${note}\n`);
   const limited: ResolvedDependencies = { ...dependencies, fetch: withRequestLimit(dependencies.fetch) };
-  return withRunnerSession(globals, limited, apiKey, async (client, session) => {
+  const { baseUrl, apiKey } = account ?? await local!.start(docker);
+  const asRunner = <T>(run: (client: ApiClient, session: StoredSession) => Promise<T>) => (local ? local.asRunner(limited.fetch, run) : withRunnerSession(globals, limited, apiKey, run));
+  return asRunner(async (client, session) => {
     let roomId: string;
     let started: Awaited<ReturnType<typeof startGoal>>;
     if (sameRoom === undefined) {
@@ -956,8 +1004,11 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
       });
     } else {
       roomId = sameRoom;
+      // A run that was stopped leaves its goal open. Nobody else has this file open, so nobody is at work on that goal any more.
+      if (local) await client.request("POST", `/rooms/${encodeURIComponent(sameRoom)}/close`, apiKey, { detail: "The run that had this goal was stopped." }).catch(() => undefined);
       started = await sayNextGoal(client, apiKey, session.instance_token, sameRoom, content, until.wire);
     }
+    if (local) local.roomId = roomId;
     const inviteToken = seatsOf === "own" ? () => ownSeatInvite(client, roomId, session.instance_token) : await guestInvite(client, roomId, session.instance_token);
     // A Room that takes its next goal keeps each goal's record apart: the earlier one may be what --resume-from reads.
     const out = requestedOut === undefined ? join(outputRoot, sameRoom === undefined ? roomId : `${roomId}-goal-${(started.message as { sequence?: number } | undefined)?.sequence ?? 1}`) : outputRoot;
@@ -981,6 +1032,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
         dependencies.stderr(`goal: what each agent changed is in ${seatsFolder(workspace)}/<agent>/upper, and what the team had merged is in the workspace. If it was being written at this moment, git status shows there what had come in; a file that you had changed too is as you had it in one of \`git for-each-ref refs/sharednet/changed\`\n`);
       }
       dependencies.stderr(`goal: stopped; the Agents' containers are gone and ${roomId} is still open\n`);
+      void local?.end();
       process.exit(exitCode());
     };
     // With copies of their own, a terminal that closes or a kill ends the run as Ctrl-C does: else its containers would go on with nobody watching.
@@ -1038,6 +1090,7 @@ async function goalRunCommand(parsed: ParsedArguments, globals: GlobalArguments,
     } catch (error) {
       if (!stopping.signal.aborted) throw error;
       dependencies.stderr(`goal: stopped; the Agents' containers are gone and ${roomId} is still open\n`);
+      void local?.end();
       return process.exit(exitCode());
     } finally {
       for (const signal of signals) process.off(signal, interrupt);
@@ -1164,7 +1217,7 @@ async function goalServeDemoCommand(
   });
 }
 
-/** `sharednet local [--port 3001] [--host 127.0.0.1|0.0.0.0]`: the SharedNet API in memory on this machine. */
+/** `sharednet local [--port 3001] [--host 127.0.0.1|0.0.0.0] [--db <file> | --memory]`: the SharedNet API on this machine. */
 async function localCommand(
   args: string[],
   globals: GlobalArguments,
@@ -1174,12 +1227,14 @@ async function localCommand(
     throw localError("invalid_option", "The --session option is not valid for sharednet local.");
   }
   const parsed = parseArguments(args);
-  assertOnlyOptions(parsed, ["host", "port"]);
+  assertOnlyOptions(parsed, ["host", "port", "db", "memory"]);
   assertPositionals(parsed, 0);
+  const db = option(parsed, "db"), memory = parsed.options.get("memory") === true;
+  if (db !== undefined && memory) throw localError("invalid_option", "--db keeps the data in a file and --memory keeps none; give one of them.");
   // The server loads only for this command, so every other command starts as fast as before.
   const { parseLocalHost, parseLocalPort, runLocalServer } = await import("./local.ts");
   return runLocalServer(
-    { host: parseLocalHost(option(parsed, "host")), port: parseLocalPort(option(parsed, "port")), json: globals.json },
+    { host: parseLocalHost(option(parsed, "host")), port: parseLocalPort(option(parsed, "port")), ...(db === undefined ? {} : { db: resolvePathFrom(dependencies.cwd, db) }), memory, json: globals.json },
     {
       env: dependencies.env,
       stdout: dependencies.stdout,

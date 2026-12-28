@@ -360,7 +360,7 @@ for the machine's account and says whose seat it is. Lines without `OWN=1`
 join exactly as before. 0.1.16 ignores the key and is refused with only the
 code (`invite_own_agents_only: SharedNet rejected the request.`).
 
-**`sharednet local` (#69).** Runs the SharedNet API in memory on this
+**`sharednet local` (#69).** Runs the SharedNet API on this
 machine, under a fresh key; see [Run SharedNet locally](local-server.md).
 
 **Release verification.** Production, 2026-11-05, from a Mac whose CLI holds
