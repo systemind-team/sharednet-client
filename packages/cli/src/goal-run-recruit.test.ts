@@ -161,6 +161,19 @@ describe("goal run --recruit", () => {
     expect(calls.some((call) => call.args[0] === "cp" && call.args[1]!.includes("-gemini-2:"))).toBe(true);
   });
 
+  it("keeps the last one here until whoever it asked for has come, and for good when nobody comes", async () => {
+    const leaves = async (startFails: string[]) => run(["gemini"], ({ seat, n, prompt, say }) => {
+      if (seat === "gemini-1" && n === 1) { say("[recruit] Write the tests."); say("[retire] The parser is in parse.py."); }
+      if (seat === "gemini-2" || prompt.includes("you are the last member and cannot leave")) say("DONE");
+    }, { startFails });
+    const alone = await leaves(["gemini-2"]);
+    expect(alone.team.map(({ event, why }) => (event === "refused" ? why : event))).toEqual(["not_started", "last"]);
+    expect(alone.episode.agents.map((seat: any) => [seat.name, typeof seat.left_at])).toEqual([["gemini-1", "undefined"]]);
+    const followed = await leaves([]);
+    expect(followed.team.map(({ event }) => event).slice(0, 2)).toEqual(["joined", "leaves"]);
+    expect(followed.of("gemini-2")).toHaveLength(1);
+  });
+
   it("tells who asked when the machine does not start another agent, and goes on; the place is free again", async () => {
     const { episode, team, removed, of } = await run(["gemini"], async ({ seat, n, prompt, say }) => {
       if (seat === "gemini-1" && n === 1) say("[recruit] one");

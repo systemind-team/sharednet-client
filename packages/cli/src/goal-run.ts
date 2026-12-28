@@ -2368,7 +2368,11 @@ export async function runGoal(
         };
         if (asked.act === "retire") {
           if (team!.hasLeft(by.name)) continue;
-          if (records.filter((seat) => !team!.hasLeft(seat.name)).length + hiring.size <= 1) await refuse("last", "you are the last member and cannot leave. If the goal is met, say so; if not, carry on.");
+          const here = () => records.filter((seat) => !team!.hasLeft(seat.name)).length;
+          // Somebody on the way in may still fail to start, and then nobody would be left: the last one here goes once they have come.
+          if (here() <= 1) await Promise.all(hiring);
+          if (ended) return;
+          if (here() <= 1) await refuse("last", "you are the last member and cannot leave. If the goal is met, say so; if not, carry on.");
           else {
             team!.leaves(by.name, asked.text);
             await noted({ event: "leaves", seat: by.name, sequence: line.sequence });
