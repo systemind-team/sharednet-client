@@ -1952,7 +1952,10 @@ export async function runGoal(
       const spent = account(seat, reading.usage, seat.driver === "codex");
       // A turn the end of the goal stopped did not fail; its spend is lost with it, as the harness reports at a turn's end.
       const cut = ended && result.code !== 0;
-      const failed = !cut && (result.code !== 0 || reading.failed);
+      // `timeout` stopped it, as --turn-limit has it: that is how long a turn is, so what it did is a turn's work,
+      // and the seat goes on as after any turn: its wake is acknowledged and it does not rest as after a failure.
+      const limit = !cut && turnLimitSeconds !== null && result.code === 124;
+      const failed = !cut && (reading.failed || (result.code !== 0 && !limit));
       if (failed) seat.failed_turns += 1;
       if (failed) {
         const cause = failureCause(result.code, reader.failureText ?? result.stderr.slice(-2_000));
@@ -1975,10 +1978,11 @@ export async function runGoal(
           session_id: seat.session_id,
           tokens: spent,
           cut_by_end: cut,
+          // Only when the limit ended the turn, so that a record without such a turn is what it was.
+          ...(limit ? { turn_limit: true } : {}),
         })}\n`,
       );
-      // `timeout` stopped it, as --turn-limit has it: that is how long a turn is, so what it did is a turn's work.
-      return { failed, started: reader.started, cut, limit: failed && turnLimitSeconds !== null && result.code === 124 };
+      return { failed, started: reader.started, cut, limit };
     };
 
     /** What the module slots add to a wake: what has been asked of the seat, and who is doing what. */

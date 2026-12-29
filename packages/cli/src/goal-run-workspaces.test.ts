@@ -369,11 +369,13 @@ describe("goal run --workspaces own", () => {
       if (name === "codex-2" || (turns += 1) > 1) return;
       await writeFile(join(copy, "so far.txt"), "x\n");
       throw Object.assign(new Error("its time is up"), { exits: 124 });
-    }, undefined, undefined, [], "literal", undefined, undefined, false, { turnLimitMs: 60_000, done: () => turns === 2 });
+    }, undefined, undefined, [], "literal", undefined, undefined, false, { turnLimitMs: 60_000, done: () => turns === 1 });
     expect(merges.find(({ seat }) => seat === "codex-1")).toMatchObject({ turn: 1, outcome: "merged", limit: true, files: ["so far.txt"] });
     expect(git(workspace, "ls-files").trim().split("\n")).toEqual(["f.txt", "so far.txt"]);
     const wakes = (await readFile(join(out, "wakes.ndjson"), "utf8")).trim().split("\n").map((entry) => JSON.parse(entry) as { seat: string; exit_code: number });
-    expect(wakes.find(({ seat }) => seat === "codex-1")).toMatchObject({ exit_code: 124 });
+    // Not a failure: the seat is not tried again with the same prompt, and the record says that the limit ended the turn.
+    expect(wakes.filter(({ seat }) => seat === "codex-1")).toHaveLength(1);
+    expect(wakes.find(({ seat }) => seat === "codex-1")).toMatchObject({ exit_code: 124, failed: false, turn_limit: true });
   });
 
   it("counts DONE of a seat whose work did not go in once it has settled that, and with --said-by all only when everyone's is in", async () => {
