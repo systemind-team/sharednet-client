@@ -13,6 +13,7 @@ found one, [share it](#share-yours): others can start from it, and need not find
 | [islands](islands.md) | Two groups explore apart, each agent in its own copy, with a fixed form for handoffs. | a goal with more than one good way to it | a tool with six commands; four GPT-6 Luna; two runs, which passed the check in four and six minutes | systemind-team |
 | [owners](owners.md) | Every part of the work has one owner, named in the goal. | many separate parts, each a file of its own | PolyBench, 12 programs; ten GPT-6 Luna; four runs with owners and three without, 30 minutes each | systemind-team |
 | [smat](smat.md) | In the style of SMAT: one agent brings in others for work it finds, and they leave when done. | a goal whose parts are not known at the start | a tool with six commands; GPT-6 Luna; one run, which passed its check in two minutes with four agents | systemind-team |
+| [ultra-fast](ultra-fast.md) | Many strong agents for half an hour, each in its own copy; what passes the quick tests goes in at every commit. | a large repository, and a result within the hour | SWE-sweep, SciPy; 64 GPT-6.3 Astra; one run of 20 minutes, with an earlier form of these options | systemind-team |
 
 <!-- end of index -->
 

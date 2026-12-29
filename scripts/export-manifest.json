@@ -809,6 +809,7 @@
     "docs/recipes/autoresearch.md",
     "docs/recipes/islands.md",
     "docs/recipes/smat.md",
+    "docs/recipes/ultra-fast.md",
     "scripts/module-docs.mjs",
     "scripts/module-docs.test.mjs",
     "docs/assets/sharednet-three-changes-light.svg",
