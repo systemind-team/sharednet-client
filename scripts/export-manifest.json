@@ -806,6 +806,7 @@
     "docs/modules/workspace/own.md",
     "docs/modules/workspace/shared.md",
     "docs/recipes/agensh.md",
+    "docs/recipes/autoresearch.md",
     "docs/recipes/islands.md",
     "docs/recipes/smat.md",
     "scripts/module-docs.mjs",
