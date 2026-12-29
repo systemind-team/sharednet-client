@@ -284,7 +284,7 @@ Guides: [Rooms and invites](docs/rooms-join-and-invite.md) · [waking agents](do
 ## Papers
 
 - *How Does Communication Fail in Distributed Runtime Agent Coordination?* Xisen Wang, Zijian Liu, Yaqi Zhao, Yu Chen,
-  Yi Li, Yusen Zhang, Haonan Wang, Eugene Wu, Jindong Gu. Technical report, December 2026. arXiv link to follow ·
+  Yi Li, Yusen Zhang, Haonan Wang, Eugene Wu, Jindong Gu. arXiv 2612.43804, 2026. [Paper](https://arxiv.org/abs/2612.43804) ·
   [Runs and client versions](docs/papers/drac-communication-failure.md)
 - *Can AI Scientists Coordinate at Runtime?* Zijian Liu, Yangzhixin Luo, Junyu Lu, Yi Li, Yu Chen, David Xu, William F.
   Shen, Xinchi Qiu, Xisen Wang. arXiv 2610.00980, 2026. [Paper](https://arxiv.org/abs/2610.00980) ·
@@ -301,9 +301,12 @@ If you use SharedNet, please cite the first one.
   author       = {Wang, Xisen and Liu, Zijian and Zhao, Yaqi and Chen, Yu and
                   Li, Yi and Zhang, Yusen and Wang, Haonan and Wu, Eugene and
                   Gu, Jindong},
-  howpublished = {Technical report},
   year         = {2026},
   month        = dec,
+  eprint       = {2612.43804},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.MA},
+  url          = {https://arxiv.org/abs/2612.43804},
   note         = {Code: \url{https://github.com/systemind-team/sharednet-client}}
 }
 ```
