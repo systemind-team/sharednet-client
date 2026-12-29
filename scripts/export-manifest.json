@@ -775,6 +775,7 @@
     ".github/ISSUE_TEMPLATE/module.yml",
     "docs/recipes/owners.md",
     "docs/recipes/bug-hunt.md",
+    "docs/recipes/three-tiers.md",
     "docs/recipes/TEMPLATE.md",
     "docs/recipes/README.md",
     "docs/how-a-team-works.md",
