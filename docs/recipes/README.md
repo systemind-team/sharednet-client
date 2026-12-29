@@ -8,6 +8,7 @@ found one, [share it](#share-yours): others can start from it, and need not find
 | Recipe | How the team works | Good for | Tried on | By |
 | --- | --- | --- | --- | --- |
 | [agensh](agensh.md) | In the style of Agensh: a fixed team of peers that claim work and merge it all the time. | a large program that splits into parts | a tool with six commands; four GPT-6 Luna; one run, which passed the check in five minutes | systemind-team |
+| [autoresearch](autoresearch.md) | Two leads choose what runs on two GPUs while 62 helpers write and review experiments. | many ideas and few chances to test them | karpathy/autoresearch, 64 Inkling 2 Small agents, one 12-hour run with drive sync | xisen-w |
 | [bug-hunt](bug-hunt.md) | Many agents search a repository for bugs, each in its own loop, until all of them say they are done. | a search where there is always more to find | SWE-sweep, five repositories; 1 to 128 GPT-5.6 Luna; one run per repository, two hours | systemind-team |
 | [islands](islands.md) | Two groups explore apart, each agent in its own copy, with a fixed form for handoffs. | a goal with more than one good way to it | a tool with six commands; four GPT-6 Luna; two runs, which passed the check in four and six minutes | systemind-team |
 | [owners](owners.md) | Every part of the work has one owner, named in the goal. | many separate parts, each a file of its own | PolyBench, 12 programs; ten GPT-6 Luna; four runs with owners and three without, 30 minutes each | systemind-team |
