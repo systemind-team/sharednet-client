@@ -1503,6 +1503,66 @@ describe("a turn that fails", () => {
     const episode = JSON.parse(await readFile(join(out, "episode.json"), "utf8")) as { agents: Array<{ health: unknown }> };
     expect(episode.agents[0]!.health).toEqual(health);
   });
+
+  it("goes on after a turn that --turn-limit ended as after any turn: its wake is acknowledged and it does not rest as after a failure", async () => {
+    const out = await temporary();
+    const workspace = await temporary();
+    const plan: RunPlan = { image: DEFAULT_IMAGE, agents: parseAgents(["codex"]), workspace, cli: { root: "/opt/cli", entry: "src/main.ts" }, codexAuth: { kind: "api-key" }, claudeAuth: null };
+    const said = { sequence: 2, content: "@codex-1 the parser is yours", sender: { member_id: "i_Someone001", name: "someone" } };
+    // Each turn works until `timeout` stops it at the turn limit.
+    let turnsTried = 0;
+    let waits = 0;
+    const { docker, calls } = fakeDocker((_call, command) => {
+      if (command[0] === "sharednet" && command[1] === "join") return { stdout: JSON.stringify({ member_id: "i_CodexOne01" }) };
+      if (command.includes("codex")) {
+        turnsTried += 1;
+        return { code: 124, lines: [JSON.stringify({ type: "thread.started", thread_id: "thread-1" })] };
+      }
+      if (command[0] === "sharednet" && command[1] === "wait") {
+        waits += 1;
+        if (waits === 1) return { stdout: JSON.stringify({ wake_id: "wk_named", fired: ["message"], from: 1, through: 2, events: [], messages: [said] }) };
+        return { stdout: JSON.stringify({ wake_id: null, fired: ["closed"], from: 2, through: 2, events: [{ kind: "closed" }], messages: [] }) };
+      }
+      return {};
+    });
+    const goal = { message_id: "msg_goal000001", sequence: 1, until: ["after 6h"], started_at: "2026-10-05T12:00:00.000Z", ended_by: null };
+    let tick = Date.parse("2026-10-05T12:00:00.000Z");
+    const client = {
+      async request(method: string, path: string, _token: string, body?: unknown) {
+        if (method === "GET" && path === `/rooms/${ROOM}`) {
+          const over = turnsTried >= 2;
+          return { room: { id: ROOM, state: over ? "closed" : "open", goal: over ? { ...goal, ended_by: { trigger: "after 6h", at: new Date(tick).toISOString() } } : goal }, memberships: [] };
+        }
+        if (method === "POST" && path === `/rooms/${ROOM}/close`) return { room: { state: "closed", goal: { ...goal, ended_by: { ...(body as object), at: new Date(tick).toISOString() } } } };
+        return { items: [] };
+      },
+    } as unknown as ApiClient;
+    const rests: number[] = [];
+    const result = await runGoal(
+      client,
+      "sni_owner-seat",
+      OWNER_KEY,
+      { plan, roomId: ROOM, inviteToken: INVITE, goal: "g", goalSequence: 1, until: goal.until, baseUrl: "https://www.sharednet.ai", out, checkEveryMs: 60_000, quietChecks: true, messageRouting: "mentions-only", turnLimitMs: 60_000 },
+      { docker, now: () => new Date((tick += 1_000)), sleep: async (ms) => { rests.push(ms); }, stderr: () => undefined },
+    );
+
+    const turns = calls.filter((call) => call.args.includes("codex"));
+    expect(turns).toHaveLength(2);
+    expect(turns[0]!.args.join(" ")).toContain("timeout 60 codex exec");
+    // The second turn is the wake's, not the opening again.
+    expect(turns[1]!.input).toContain("@codex-1 the parser is yours");
+    expect(turns[1]!.input).not.toBe(turns[0]!.input);
+    const acks = calls.filter((call) => call.args.includes("ack") && call.args.includes("wk_named"));
+    expect(acks).toHaveLength(1);
+    // No rest for a failure (those go a second at a time).
+    expect(rests.filter((ms) => ms === 1_000)).toEqual([]);
+    expect(result.agents[0]).toMatchObject({ name: "codex-1", turns: 2, failed_turns: 0 });
+    expect(result.agents[0]!.health).toMatchObject({ failures: {}, longest_failed_streak: 0 });
+    // The record still says that the limit ended each turn.
+    const wakes = (await readFile(join(out, "wakes.ndjson"), "utf8")).trim().split("\n").map((entry) => JSON.parse(entry) as object);
+    expect(wakes).toHaveLength(2);
+    for (const wake of wakes) expect(wake).toMatchObject({ exit_code: 124, failed: false, turn_limit: true });
+  });
 });
 
 describe("a first turn alone (--first-turn alone)", () => {
