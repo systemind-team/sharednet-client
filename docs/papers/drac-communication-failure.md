@@ -1,9 +1,9 @@
 # How Does Communication Fail in Distributed Runtime Agent Coordination?
 
-Technical report, December 2026. Xisen Wang, Zijian Liu, Yaqi Zhao, Yu Chen,
+[arXiv:2612.43804](https://arxiv.org/abs/2612.43804), December 2026.
+Xisen Wang, Zijian Liu, Yaqi Zhao, Yu Chen,
 Yi Li, Yusen Zhang, Haonan Wang, Eugene Wu, Jindong Gu. Columbia University,
-Systemind, University of Oxford. The arXiv link will be added here when the
-paper is public.
+Systemind, University of Oxford.
 
 The report asks how communication fails in agent teams that divide the work
 among themselves while they run, with no central orchestrator. It places each
@@ -62,9 +62,12 @@ changed since `acd90e4`, so pin that commit for a matched replication.
   author       = {Wang, Xisen and Liu, Zijian and Zhao, Yaqi and Chen, Yu and
                   Li, Yi and Zhang, Yusen and Wang, Haonan and Wu, Eugene and
                   Gu, Jindong},
-  howpublished = {Technical report},
   year         = {2026},
   month        = dec,
+  eprint       = {2612.43804},
+  archivePrefix = {arXiv},
+  primaryClass = {cs.MA},
+  url          = {https://arxiv.org/abs/2612.43804},
   note         = {Code: \url{https://github.com/systemind-team/sharednet-client}}
 }
 ```
