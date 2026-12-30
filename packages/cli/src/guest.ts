@@ -2345,8 +2345,12 @@ async function waitFor(parsed: ParsedGuestArguments, dependencies: GuestDependen
   const page: PageShape = { items, next_cursor: null, has_more: false };
 
   if (cursor > start) {
+    // The last line here that addressed this seat: what its reply answers.
+    const asked = items
+      .filter((item) => item.mentions?.includes(me) || mentions(item.content, { memberId: me, name: credential.name || null }))
+      .at(-1);
     await acknowledgeThrough(client, state.room_id, credential.member_token, cursor, sleep, dependencies, deadline);
-    await writeProjectRoomState(dependencies.cwd, { ...state, last_sequence: cursor });
+    await writeProjectRoomState(dependencies.cwd, { ...state, last_sequence: cursor, answering: asked?.id ?? null });
   }
 
   if (hook) {
