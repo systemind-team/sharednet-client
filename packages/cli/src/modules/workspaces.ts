@@ -647,7 +647,7 @@ else false; fi && printf "%s\\0%s\\0" "$t" "$n"; done' sh`)).stdout);
     const from = this.options.now(), made = await this.head(copy);
     const known = fails && went.length > 1;
     const limit = this.options.checkLimitS ?? CHECK_LIMIT_S;
-    const check = !this.halted && went.length && this.options.mergeCheck && !known ? await this.sh(marked(`cd ${quote(copy)} && ${limited(this.options.mergeCheck, limit)}`, this.options.mark)) : null;
+    const check = !this.halted && went.length && this.options.mergeCheck && !known ? await this.check(limited(this.options.mergeCheck, limit)) : null;
     // Stopped with the run, the check has said nothing of what it ran on.
     if (this.halted) return this.leave(batch);
     const said = (offer: Offer) => ({ wait_ms: began - offer.asked, check_ms: check ? this.options.now() - from : 0, batch: went.length });
@@ -730,6 +730,15 @@ else false; fi && printf "%s\\0%s\\0" "$t" "$n"; done' sh`)).stdout);
     }
     await this.back(there);
     this.at = there;
+  }
+
+  /**
+   * A check in the runner's copy, a second long at least. What it builds there stays for the next one, and a tool may tell by a file's size
+   * and the second it was written in whether that still holds, as Python does: two versions of a file must not come within one second.
+   */
+  private async check(command: string): ReturnType<Shell> {
+    const [done] = await Promise.all([this.sh(marked(`cd ${quote(this.paths.merges)} && ${command}`, this.options.mark)), this.pause(1_000)]);
+    return done;
   }
 
   /** The runner's copy at a commit. What a check left there in files of git's, and beside them, goes; what git ignores, a build, stays. */
@@ -944,7 +953,7 @@ ${[
     const passes = async (commit: string, searching: boolean) => {
       await this.back(commit);
       const run = async (only: boolean) => {
-        const passed = !this.halted && (await this.sh(marked(`cd ${quote(copy)} && ${only ? "export SHAREDNET_SEARCHING=1 && " : ""}${check}`, this.options.mark))).code === 0;
+        const passed = !this.halted && (await this.check(`${only ? "export SHAREDNET_SEARCHING=1 && " : ""}${check}`)).code === 0;
         // Stopped with the run, it has said nothing of the merges.
         if (this.halted) throw new Error("the run was stopped");
         return passed;
