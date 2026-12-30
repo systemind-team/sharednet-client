@@ -20,6 +20,14 @@ const sh: Shell = (script) => new Promise((resolve) => {
 });
 const git = (dir: string, ...args: string[]) => execFileSync("git", ["-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+/** A check that keeps what it read of f.txt in build/, as Python keeps bytecode: it reads it again when its size or the second it was written in is another one. */
+const KEEPS = `'${process.execPath}' -e '
+  const fs = require("node:fs"), { size, mtimeMs } = fs.statSync("f.txt"), key = [size, Math.floor(mtimeMs / 1000)].join();
+  let [of, text] = fs.existsSync("build/kept") ? JSON.parse(fs.readFileSync("build/kept", "utf8")) : [];
+  if (of !== key) fs.writeFileSync("build/kept", JSON.stringify([key, text = fs.readFileSync("f.txt", "utf8")]));
+  process.exit(text.startsWith("bad") ? 1 : 0)'`;
+
 /** A workspace with a tracked file, an ignored built file, and a `baseline` tag; and room for the seats' copies. */
 async function team(mergeCheck: string | null = null, seats: readonly string[] = ["a", "b"], shell: Shell = sh, options: Partial<OwnOptions> = {}, before: (main: string) => Promise<unknown> = async () => {}) {
   const root = await mkdtemp(join(tmpdir(), "sharednet-workspaces-"));
@@ -35,7 +43,7 @@ async function team(mergeCheck: string | null = null, seats: readonly string[] =
   git(main, "tag", "baseline");
   await before(main);
   let clock = 0;
-  const workspaces = new SeatWorkspaces(shell, { main, seats: join(root, "ws.seats") }, { mergeCheck, now: () => (clock += 10), run: "run", ...options });
+  const workspaces = new SeatWorkspaces(shell, { main, seats: join(root, "ws.seats") }, { mergeCheck, now: () => (clock += 10), run: "run", sleep: async () => {}, ...options });
   // The copies are the caller's to make (in a run, overlay volumes over one base): here, plain copies; the first is the runner's own.
   for (const seat of [MERGES, ...seats]) execFileSync("sh", ["-c", `mkdir -p '${workspaces.copy(seat)}' && cp -a '${main}'/. '${workspaces.copy(seat)}'/`]);
   await workspaces.prepare();
@@ -43,6 +51,16 @@ async function team(mergeCheck: string | null = null, seats: readonly string[] =
 }
 
 describe("--workspaces own", () => {
+  it("refuses no turn for what a quick check has kept of the one before it, which it refused", async () => {
+    const { workspaces } = await team(KEEPS, ["a", "b"], sh, { sleep });
+    await writeFile(join(workspaces.copy("a"), "f.txt"), "bad\ntwo\nthree\n");
+    await writeFile(join(workspaces.copy("b"), "b.txt"), "b\n");
+    // Both within one second.
+    await sleep(1_000 - (Date.now() % 1_000));
+    expect((await workspaces.give("a", 1)).outcome).toBe("check_failed");
+    expect((await workspaces.give("b", 1)).outcome).toBe("merged");
+  });
+
   it("merges a turn's changes into main for the others to take in, and keeps what is ignored the seat's own", async () => {
     const { main, workspaces } = await team();
     expect(await readFile(join(workspaces.copy("a"), "build", "tool"), "utf8")).toBe("built\n");
@@ -1344,8 +1362,8 @@ describe("--workspaces own", () => {
 
   describe("--hand-in-check", () => {
     /** Main after one merge of each change, in order, by a and b in turn; the merge check sees nothing. */
-    const merged = async (...changes: Array<Record<string, string>>) => {
-      const run = await team();
+    const mergedWith = (options: Partial<OwnOptions>) => async (...changes: Array<Record<string, string>>) => {
+      const run = await team(null, ["a", "b"], sh, options);
       for (const [at, change] of changes.entries()) {
         const seat = at % 2 ? "b" : "a";
         await run.workspaces.takeIn(seat);
@@ -1354,6 +1372,7 @@ describe("--workspaces own", () => {
       }
       return { ...run, head: git(run.main, "rev-parse", "HEAD").trim() };
     };
+    const merged = mergedWith({});
     const said = (merges: Array<{ seat: string; turn: number; outcome: string }>) => merges.map((merge) => [merge.seat, merge.turn, merge.outcome]);
 
     it("hands main in as it is when it passes", async () => {
@@ -1423,6 +1442,12 @@ describe("--workspaces own", () => {
       const { main, workspaces, head } = await merged({ "1.txt": "1" }, { "2.txt": "2" });
       expect(said(await workspaces.handIn(`test -e '${main}/../once' || { touch '${main}/../once'; false; }`))).toEqual([["runner", 0, "handed_in"]]);
       expect(git(main, "rev-parse", "HEAD").trim()).toBe(head);
+    });
+
+    it("finds the merge it fails on also when it is quick and tells a file's versions by their size and second", async () => {
+      const { main, workspaces } = await mergedWith({ sleep })({ "1.txt": "1" }, { "f.txt": "bad\ntwo\nthree\n" }, { "3.txt": "3" }, { "4.txt": "4" }, { "5.txt": "5" });
+      expect(said(await workspaces.handIn(KEEPS))).toEqual([["b", 2, "undone"], ["runner", 0, "handed_in"]]);
+      expect(await readFile(join(main, "f.txt"), "utf8")).toBe("one\ntwo\nthree\n");
     });
 
     it("puts a merge back over a file the check left where that merge has its own", async () => {

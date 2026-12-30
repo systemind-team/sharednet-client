@@ -119,7 +119,8 @@ holds up the others, and a probe is stopped after ten minutes.
 `refs/sharednet/main` is what had passed before, and what you have committed in the folder. A check that picks its tests
 by what changed compares with that, not with `HEAD^`. One that runs only some tests should not fail on what fails there
 too, or a break it missed is blamed on every later turn near it. What the check builds and git ignores stays in the
-runner's copy for the next one.
+runner's copy for the next one, so a check takes a second at least: Python, for one, holds two
+versions of a file for the same when their size and the second they were written in are.
 
 A turn can be most of a run (12-16, 64 seats for an hour: the first one ended after 17 to 39 minutes),
 and nobody gets anything of it before it ends. With `--merge-on commit` a commit the seat makes during
