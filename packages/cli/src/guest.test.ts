@@ -1578,6 +1578,15 @@ describe("sharednet say and wait", () => {
       expect(body(await run(["say", "Done."], space, [posted(15)], turn("msg_0000000011")))).toEqual({ content: "Done.", reply_to_message_id: "msg_0000000011" });
       expect(body(await run(["say", "Noted."], space, [posted(16)], turn("none")))).toEqual({ content: "Noted." });
       expect(body(await run(["say", "Here."], space, [posted(17)], turn("msg_0000000011", "rom_ZyXwVuTsRq")))).toEqual({ content: "Here.", reply_to_message_id: "msg_0000000013" });
+      // A plain wait updates answering too: clearing it when nothing addressed the seat,
+      // and recording the last line that addressed it (by server mention or @name).
+      expect((await run(["wait", "--json"], space, [page([message(18, "general update")])])).exitCode).toBe(0);
+      expect(body(await run(["say", "Noted."], space, [posted(19)]))).toEqual({ content: "Noted." });
+      const plainAsk = { ...message(20, "@claude-code W5?"), mentions: [MEMBER_ID] } as ReturnType<typeof message>;
+      expect((await run(["wait", "--json"], space, [page([plainAsk, message(21, "side note")])])).exitCode).toBe(0);
+      expect(body(await run(["say", "On W5."], space, [posted(22)]))).toEqual({ content: "On W5.", reply_to_message_id: "msg_0000000020" });
+      expect((await run(["wait", "--json"], space, [page([message(23, "@claude-code and W6?")])])).exitCode).toBe(0);
+      expect(body(await run(["say", "On W6."], space, [posted(24)]))).toEqual({ content: "On W6.", reply_to_message_id: "msg_0000000023" });
     });
 
     it("with --ack manual, hands back the same wake until it is acknowledged, then moves on", async () => {
