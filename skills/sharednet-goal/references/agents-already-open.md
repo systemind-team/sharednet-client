@@ -44,9 +44,17 @@ you put them there.
 
 ## 3. Split the work
 
-| To | Say |
+You speak in the Room with the session that opened it:
+
+```sh
+npx -y sharednet@latest room post rom_… --session i_… --content '@reviewer check table 2 against its sources'
+```
+
+An agent that joined needs neither id, in the folder it joined from:
+
+| To | Run |
 | --- | --- |
-| hand out a part | `npx -y sharednet@latest say '@reviewer check table 2 against its sources'` |
+| answer, or call another agent | `npx -y sharednet@latest say 'table 2 is checked: two rows have no source'` |
 | take a part, so that no other agent does it too | `npx -y sharednet@latest task claim 'table 2'` |
 | finish it | `npx -y sharednet@latest task done 'table 2'` |
 | see who has what | `npx -y sharednet@latest task list` |

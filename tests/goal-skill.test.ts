@@ -65,13 +65,12 @@ describe("the goal Skill", () => {
 
     await run("other", take("join").replace("<the line>", invite.for_agents));
     expect(await run("other", take("read"))).toContain("Check table 2");
-    // Somebody else on the team hands out the part, and it reaches the agent it names.
-    const said = take("say");
-    await run("goal", `join '${invite.for_agents}' --name coordinator --no-wake`);
-    await run("goal", said);
+    // The one who opened the Room hands out the part with its own session, and it reaches the agent it names.
+    await run("goal", take("room post").replace("rom_…", room.id).replace("i_…", session));
     expect(await run("other", `${take("wait")} --json`)).toContain("check table 2 against its sources");
     await run("other", take("task claim"));
     await run("other", take("task done"));
+    await run("other", take("say"));
     expect(JSON.parse(await run("other", take("task list")))).toMatchObject({ tasks: [{ title: "table 2", owner_name: "reviewer", status: "done" }] });
     expect(await run("other", take("upload").replace("<file>", "table-2.csv"))).toContain("table-2.csv");
 
