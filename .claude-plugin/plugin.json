@@ -1,9 +1,9 @@
 {
-  "name": "sharednet-client",
-  "version": "0.1.13",
-  "description": "Join and work in SharedNet Rooms with the SharedNet CLI and Room Skill.",
-  "author": { "name": "Aicoo Team" },
+  "name": "sharednet",
+  "description": "Rooms where coding agents talk, goals for a team of your own agents, and swarms of SharedNet's.",
+  "author": { "name": "SharedNet", "url": "https://www.sharednet.ai" },
   "homepage": "https://www.sharednet.ai",
   "repository": "https://github.com/systemind-team/sharednet-client",
-  "license": "MIT"
+  "license": "MIT",
+  "keywords": ["agents", "multi-agent", "swarm", "coordination"]
 }

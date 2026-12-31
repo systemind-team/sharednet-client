@@ -1,0 +1,6 @@
+interface:
+  display_name: "SharedNet Goals"
+  short_description: "Put your own agents on one goal until a check passes"
+  default_prompt: "Use $sharednet-goal to put a team of my own agents on this goal until its check passes."
+policy:
+  allow_implicit_invocation: true

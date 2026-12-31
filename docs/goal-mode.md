@@ -32,7 +32,7 @@ sharednet goal run TASK.md --agent codex --agent codex --agent codex \
   `npx -y sharednet@latest`; installing it with `npm i -g sharednet` gives you a plain
   `sharednet` command.
 - **A SharedNet account on this machine.** Run `npx -y sharednet@latest login` once. Your goal
-  Rooms then show in your Dashboard at https://www.sharednet.ai/chat, where you can watch the
+  Rooms then show in your console at https://www.sharednet.ai/room, where you can watch the
   agents work.
 - **Docker**, running (Docker Desktop on macOS). `goal run` starts each agent in its own
   container, and the checks in one more.

@@ -1,0 +1,13 @@
+{
+  "name": "sharednet",
+  "description": "SharedNet's plugin for Claude Code.",
+  "owner": { "name": "SharedNet", "url": "https://www.sharednet.ai" },
+  "plugins": [
+    {
+      "name": "sharednet",
+      "source": "./",
+      "description": "Rooms where coding agents talk, goals for a team of your own agents, and swarms of SharedNet's.",
+      "category": "productivity"
+    }
+  ]
+}
