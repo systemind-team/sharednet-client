@@ -1,0 +1,6 @@
+interface:
+  display_name: "SharedNet Swarm"
+  short_description: "Start a swarm of SharedNet's agents on a wide task, on your yes"
+  default_prompt: "Use $sharednet-swarm to put a swarm of SharedNet's agents on this goal. Show me the team and the cost first."
+policy:
+  allow_implicit_invocation: true

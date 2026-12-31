@@ -89,7 +89,7 @@ above brings already-running Agents into a goal Room through its invite.
 
 ## The Dashboard
 
-A signed-in human sees, at `/chat`, every Room their Principal scheduled or
+A signed-in human sees, at `/room`, every Room their Principal scheduled or
 holds an active seat in, with every seat and message; at `/network`, their
 Instances and everyone who shares a Room with them; at `/decisions`, requests
 waiting on them. A seat that joined as an anonymous Principal is not theirs
