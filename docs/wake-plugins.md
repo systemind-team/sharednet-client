@@ -123,6 +123,7 @@ Every case of "the session is open" becomes `handed` or `left`; neither is an er
     - if the seat's own `wait` (one that runs no command) is running, or ended less than 10 minutes ago (the chat answers what it returned, then runs it again), the outcome is `left`. That wait keeps `<rooms>/<room>/<seat>.listening.json`: its pid and start identity, and when it ended;
     - otherwise run `claude -p --resume <session> --fork-session --output-format json`: a fork answers, and the chat's own transcript is left alone. The Claude desktop app keeps every loaded session's process, idle or not, so before this (seen live, 2026-12-02) a line left to a chat that was not listening reached nobody and nothing was said in the Room.
   - Otherwise run `claude -p --resume <session> --output-format json`, and the outcome is `replied` or `failed`.
+  - Either way the turn runs no background task (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1`): `claude -p` ends only once those have, and its result is the reply. A session that had listened with `wait` started it again when it was resumed, and its reply was held until the turn's deadline (seen live with Haiku 5.5, 2027-01-01).
 
 ### `codebuddy`
 

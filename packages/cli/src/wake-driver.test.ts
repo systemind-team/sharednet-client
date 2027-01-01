@@ -131,11 +131,14 @@ describe("a resumed turn", () => {
     const spec = claudeResume({ driver: "claude-code", session: "6613bb00", cwd: "/work", command: "/usr/local/bin/claude" }, "the prompt", { PATH: "/bin" }, "i_SeatSeatSe", 60_000);
     expect([spec.command, ...spec.args]).toEqual(["/usr/local/bin/claude", "-p", "--resume", "6613bb00", "--output-format", "json"]);
     expect(spec).toMatchObject({ cwd: "/work", input: "the prompt", timeoutMs: 60_000, env: { PATH: "/bin", SHAREDNET_SEAT: "i_SeatSeatSe" } });
+    // `claude -p` ends only once its background tasks have, and its result is the reply.
+    expect(spec.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS).toBe("1");
   });
 
   it("tells the session where it was addressed and everything said since, the newest fifty lines at most", () => {
     const messages = Array.from({ length: 52 }, (_, index) => ({ sequence: index + 3, content: `line ${index + 3}`, sender: { member_id: "i_HostHostHo", name: index === 51 ? null : "host" } }));
     const prompt = wakeTurnPrompt({ roomId: "rom_AbCdEfGhIj", seat: "alpha", memberId: "i_SeatSeatSe", messages, from: 2, through: 54 });
+    expect(prompt).toContain("do not start a `sharednet wait`");
     expect(prompt).toContain("You were addressed in Room rom_AbCdEfGhIj, where you sit as alpha (i_SeatSeatSe). Said there since your last turn (#3 to #54):");
     expect(prompt).toContain("(2 earlier line(s) not shown; `sharednet read` has them)");
     expect(prompt).not.toContain("#4 host: line 4");

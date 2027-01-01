@@ -65,9 +65,13 @@ export function chatOpen(pid: number): boolean {
   return named.status === 0 && /claude/i.test(named.stdout);
 }
 
-/** One resumed turn of the seat's session, with the prompt on standard input. */
+/**
+ * One resumed turn of the seat's session, with the prompt on standard input. It runs no background
+ * task: `claude -p` ends only once those have, so a turn that started the join's `sharednet wait`
+ * again held its reply, and the seat, until the deadline.
+ */
 export function claudeResume(wake: SeatWake, prompt: string, env: Environment, memberId: string, timeoutMs: number, extraEnv: Record<string, string> = {}, fork = false): TurnSpec {
-  return { command: wake.command, args: ["-p", "--resume", wake.session!, ...(fork ? ["--fork-session"] : []), "--output-format", "json"], cwd: wake.cwd, env: deliveryEnv(env, memberId, extraEnv), input: prompt, timeoutMs };
+  return { command: wake.command, args: ["-p", "--resume", wake.session!, ...(fork ? ["--fork-session"] : []), "--output-format", "json"], cwd: wake.cwd, env: deliveryEnv(env, memberId, { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1", ...extraEnv }), input: prompt, timeoutMs };
 }
 
 /**
