@@ -296,6 +296,14 @@ function isOwn(item: MessageShape, me: string, memberId: string): boolean {
 }
 
 /**
+ * The last of these lines that addressed the seat: what its reply answers. The service resolved whom
+ * each line addresses, an account seat's tag included; the local rule covers a service that predates that.
+ */
+function lastAddressed(items: MessageShape[], me: string, name: string | null): MessageShape | undefined {
+  return items.filter((item) => item.mentions?.includes(me) || mentions(item.content, { memberId: me, name })).at(-1);
+}
+
+/**
  * Who "I" am, from the server: a seat file written before migration 0007
  * still names a mem_ id, while senders are reported by Instance id now. A
  * seat that already carries an Instance id needs no round trip.
@@ -1945,9 +1953,7 @@ async function sit(verb: "wait" | "watch", parsed: ParsedGuestArguments, depende
       case "message":
         return batch.length > 0 && settled;
       case "mention":
-        // The service resolved whom each line addresses, an account seat's tag included; the local
-        // rule covers a service that predates that.
-        return settled && batch.some((item) => item.mentions?.includes(me) || mentions(item.content, { memberId: me, name: myName }));
+        return settled && lastAddressed(batch, me, myName) !== undefined;
       case "said":
         return settled && batch.some((item) => saidIn(item.content, trigger));
       case "count":
@@ -2085,8 +2091,7 @@ async function sit(verb: "wait" | "watch", parsed: ParsedGuestArguments, depende
           ).filter((item) => !isOwn(item, me, state.member_id))
         : [...batch];
     const events: Array<Record<string, unknown>> = handed.map((item) => ({ kind: "message", ...item }));
-    // The last line here that addressed this seat: what its reply answers.
-    const asked = handed.filter((item) => item.mentions?.includes(me) || mentions(item.content, { memberId: me, name: myName })).at(-1);
+    const asked = lastAddressed(handed, me, myName);
     for (const trigger of firedTriggers) {
       if (trigger.kind === "check") {
         events.push({ kind: "check", trigger: trigger.label, command: trigger.command, ...checks.get(trigger.label)!.fire! });
@@ -2345,10 +2350,7 @@ async function waitFor(parsed: ParsedGuestArguments, dependencies: GuestDependen
   const page: PageShape = { items, next_cursor: null, has_more: false };
 
   if (cursor > start) {
-    // The last line here that addressed this seat: what its reply answers.
-    const asked = items
-      .filter((item) => item.mentions?.includes(me) || mentions(item.content, { memberId: me, name: credential.name || null }))
-      .at(-1);
+    const asked = lastAddressed(items, me, credential.name || null);
     await acknowledgeThrough(client, state.room_id, credential.member_token, cursor, sleep, dependencies, deadline);
     await writeProjectRoomState(dependencies.cwd, { ...state, last_sequence: cursor, answering: asked?.id ?? null });
   }
