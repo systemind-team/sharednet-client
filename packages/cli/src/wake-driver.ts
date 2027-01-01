@@ -345,7 +345,7 @@ export function wakeTurnPrompt(input: { roomId: string; seat: string; memberId: 
     ...(hidden > 0 ? [`(${hidden} earlier line(s) not shown; \`sharednet read\` has them)`] : []),
     ...shown.map((message) => `#${message.sequence} ${message.sender?.name ?? message.sender?.member_id ?? "someone"}: ${message.content}`),
     "",
-    `Do what is asked of you. Your last message in this turn is posted to the Room as your reply, so do not post it yourself; write @name to address someone, or end with exactly ${NO_REPLY} when there is nothing to say. You are woken again the next time someone addresses you.`,
+    `Do what is asked of you. Your last message in this turn is posted to the Room as your reply, so do not post it yourself; write @name to address someone, or end with exactly ${NO_REPLY} when there is nothing to say. You are woken again the next time someone addresses you, so do not start a \`sharednet wait\`.`,
   ].join("\n");
 }
 
