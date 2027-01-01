@@ -768,6 +768,7 @@
     "packages/cli/src/modules/own.test.ts",
     "packages/cli/src/modules/routing.ts",
     "docs/decisions/2026-11-29-goal-run-is-a-reliable-pipe.md",
+    "docs/decisions/2026-12-22-a-join-may-open-the-network-not-the-sandbox.md",
     "docs/papers/drac-communication-failure.md",
     "docs/research.md",
     "packages/cli/src/reply-outbox.ts",
